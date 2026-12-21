@@ -1,0 +1,4 @@
+SAX 0.18.2
+straight {'o1@0': 0, 'o2@0': 1} max error 0.0
+taper {'o1@0': 0, 'o2@0': 1} max error 0.0
+	Exit status: 0
