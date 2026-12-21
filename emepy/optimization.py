@@ -3,7 +3,7 @@ from emepy.geometries import Geometry, DynamicPolygon
 from emepy.source import Source
 from emepy.monitors import Monitor
 import numpy as np
-from matplotlib import pyplot as plt
+from scipy.integrate import trapezoid
 
 
 class Optimization(object):
@@ -101,7 +101,9 @@ class Optimization(object):
         """Computes the gradient A_u using a finite difference"""
 
         # Get initial design
-        design = self.get_design()
+        design = list(self.get_design())
+        if dp <= 0:
+            raise ValueError("dp must be positive")
 
         # Final jacobian setup
         jacobian = np.zeros(
@@ -111,26 +113,17 @@ class Optimization(object):
         # Get gradients
         for i, d in enumerate(design):
 
-            # Step up
-            design[i] = d + dp
-            self.set_design(design)
-
-            # Compute up A
-            A_up = self.get_n(grid_x, grid_y, grid_z) ** 2
-
-            # Step down
-            design[i] = d - 2 * dp
-            self.set_design(design)
-
-            # Compute down A
-            A_down = self.get_n(grid_x, grid_y, grid_z) ** 2
-
-            # Compute gradient
-            gradient = (A_up - A_down) / (2 * dp)
-
-            # Revert step
-            design[i] = d + dp
-            self.set_design(design)
+            try:
+                design[i] = d + dp
+                self.set_design(design)
+                A_up = self.get_n(grid_x, grid_y, grid_z) ** 2
+                design[i] = d - dp
+                self.set_design(design)
+                A_down = self.get_n(grid_x, grid_y, grid_z) ** 2
+                gradient = (A_up - A_down) / (2 * dp)
+            finally:
+                design[i] = d
+                self.set_design(design)
 
             # Assign gradient
             jacobian[0, 0, :, :, :, i] = gradient
@@ -255,7 +248,7 @@ class Optimization(object):
     def overlap(self, E1x, E1y, H1x, H1y, E2x, E2y, H2x, H2y, x, y):
         term1 = np.conj(E1x) * H2y - np.conj(E1y) * H2x
         term2 = E2x * np.conj(H1y) - E2y * np.conj(H1x)
-        return np.trapz(np.trapz((term1 + term2), x), y)
+        return trapezoid(trapezoid(term1 + term2, y, axis=1), x, axis=0)
 
     def objective_gradient(self, monitor: "Monitor"):
         """Computes the objective function gradient to the sources for the adjoint formulation"""
@@ -304,6 +297,7 @@ class Optimization(object):
 
     def optimize(self, design: list, dp=1e-10) -> "np.ndarray":
         """Runs a single step of shape optimization"""
+        from matplotlib import pyplot as plt
 
         if self.eme.am_master():
             print("Now performing an optimization...")
@@ -384,6 +378,7 @@ class Optimization(object):
     def plot_gradients(self, gradients, monitor) -> None:
 
         # Get the gradients
+        from matplotlib import pyplot as plt
         design_x, design_z = self.get_design_readable()
         z_start, z_end = self.get_design_region()
         vertices_gradients = np.array([[z, x] for z, x in zip(gradients[1::2], gradients[::2])])

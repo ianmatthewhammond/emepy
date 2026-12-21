@@ -1,34 +1,16 @@
-name: Lint and Test
-# https://docs.github.com/en/free-pro-team@latest/actions/guides/building-and-testing-python
-
-on:
-  pull_request:
-  push:
-  schedule:
-    - cron: "0 2 * * *" # run at 2 AM UTC
-
+name: CPU wheel
+on: [push, pull_request]
 jobs:
-  build:
-    runs-on: ${{ matrix.os }}
+  wheel:
+    runs-on: ubuntu-latest
     strategy:
-      max-parallel: 6
+      fail-fast: false
       matrix:
-        python-version: [3.7, 3.8]
-        os: [ubuntu-latest, windows-latest]
-
+        python: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v2
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install tox tox-gh-actions
-          make install
-      # - name: Lint with flake8
-      #   run: |
-      #     flake8 .
-      - name: Test with tox
-        run: tox -e py
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@v6
+      - run: bash validation/wheel.sh ${{ matrix.python }}

@@ -9,7 +9,8 @@ from sklearn.preprocessing import PolynomialFeatures
 import sklearn
 
 from emepy.mode import Mode, EigenMode
-from emepy.fd import ModeSolver, EMpy_gpu
+from emepy.fd import ModeSolver
+from EMpy.utils import centered2d
 from emepy.tools import from_chunks, get_epsfunc, _get_eps, interp
 from emepy.materials import Si, SiO2
 from scipy.sparse import coo_matrix
@@ -400,7 +401,7 @@ class MSNeuralNetwork(ModeSolver):
             None,
             np.sqrt(epsfunc_after(self.x, self.y)),
         )
-        m.compute_other_fields(epsfunc_before, epsfunc_after)
+        compute_other_fields(m, epsfunc_before, epsfunc_after)
         m.normalize()
 
         return m
@@ -1538,8 +1539,8 @@ def compute_other_fields_2D(
     v = n.reshape(nx, ny)[:-1, :-1]
 
     # in xc e yc
-    Dx = neff * EMpy_gpu.utils.centered2d(Hy) + (Hz[:-1, 1:] + Hz[1:, 1:] - Hz[:-1, :-1] - Hz[1:, :-1]) / (2j * k * v)
-    Dy = -neff * EMpy_gpu.utils.centered2d(Hx) - (Hz[1:, :-1] + Hz[1:, 1:] - Hz[:-1, 1:] - Hz[:-1, :-1]) / (2j * k * h)
+    Dx = neff * centered2d(Hy) + (Hz[:-1, 1:] + Hz[1:, 1:] - Hz[:-1, :-1] - Hz[1:, :-1]) / (2j * k * v)
+    Dy = -neff * centered2d(Hx) - (Hz[1:, :-1] + Hz[1:, 1:] - Hz[:-1, 1:] - Hz[:-1, :-1]) / (2j * k * h)
     Dz = (
         (Hy[1:, :-1] + Hy[1:, 1:] - Hy[:-1, 1:] - Hy[:-1, :-1]) / (2 * h)
         - (Hx[:-1, 1:] + Hx[1:, 1:] - Hx[:-1, :-1] - Hx[1:, :-1]) / (2 * v)

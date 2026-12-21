@@ -1,0 +1,30 @@
+"""Array scattering networks. Outgoing rows, incoming columns, left ports first."""
+import numpy as np
+
+
+def through(n):
+    eye = np.eye(n, dtype=complex)
+    return np.block([[0 * eye, eye], [eye, 0 * eye]])
+
+
+def solve(a, b):
+    if not np.isfinite(a).all() or np.linalg.cond(a) > 1e12:
+        raise np.linalg.LinAlgError("Ill-conditioned internal connection, check basis and resonances")
+    return np.linalg.solve(a, b)
+
+
+def star(a, b, n_internal):
+    """Eliminate the adjacent ports, using one solve for all input columns."""
+    a, b = np.asarray(a), np.asarray(b)
+    n = n_internal
+    if any(s.ndim != 2 or s.shape[0] != s.shape[1] or not 0 < n < len(s) for s in (a, b)):
+        raise ValueError("Need square scattering matrices with matching nonempty internal ports")
+    l = len(a) - n
+    ar, bl = a[l:, l:], b[:n, :n]
+    forward = solve(np.eye(n) - ar @ bl, np.hstack((a[l:, :l], ar @ b[:n, n:])))
+    backward = bl @ forward
+    backward[:, l:] += b[:n, n:]
+    out = np.vstack((a[:l, l:] @ backward, b[n:, :n] @ forward))
+    out[:l, :l] += a[:l, :l]
+    out[l:, l:] += b[n:, n:]
+    return out

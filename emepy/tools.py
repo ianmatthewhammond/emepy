@@ -1,6 +1,5 @@
 import numpy as np
 import os
-import EMpy_gpu
 import collections
 from emepy.materials import *
 from typing import Callable
@@ -78,28 +77,14 @@ def circle_to_n(
 
 def interp2d(x, y, xx, yy, f, sci=False):
 
-    def interp2d_partial(x, xp, fp):
-        j = np.searchsorted(xp, x)
-        j = np.clip(j, 0, len(xp) - 2)
-        alpha = (x - xp[j]) / (xp[j + 1] - xp[j])
-        alpha = np.repeat(alpha[:, np.newaxis], fp.shape[1], axis=1)
-        return np.clip((fp[j, :] * alpha + fp[j+1, :] * (1 - alpha)), np.min(fp), np.max(fp))
+    """Bilinear interpolation of f[ix, iy], extending edge values outside the grid."""
+    from scipy.interpolate import RegularGridInterpolator
 
-    def on_real(x, y, xx, yy, f):
+    xx, yy = np.real(xx), np.real(yy)
+    x = np.clip(np.real(x), xx.min(), xx.max())
+    y = np.clip(np.real(y), yy.min(), yy.max())
+    return RegularGridInterpolator((xx, yy), f)((x[:, None], y[None, :]))
 
-        if sci:
-            from scipy.interpolate import griddata
-            xxn, yyn = np.meshgrid(np.real(xx), np.real(yy))
-            points = np.array((xxn.flatten(), yyn.flatten())).T
-            n = f.flatten()
-            xx, yy = np.meshgrid(np.real(x), np.real(y))
-            return griddata(points, n, (xx, yy))
-        else:
-            f1 = interp2d_partial(x, xx, f)
-            f2 = interp2d_partial(y, yy, f1.T)
-            return f2.T
-
-    return on_real(x, y, xx, yy, np.real(f)) + 1j * on_real(x, y, xx, yy, np.imag(f)) if np.iscomplexobj(f) else on_real(x, y, xx, yy, f)
 
 class get_epsfunc(object):
     """Callable class for getting epsilon on a grid"""
@@ -151,7 +136,8 @@ class get_epsfunc(object):
         """
         self.width = width
         self.thickness = thickness
-        self.cladding = cladding_width
+        self.cladding_width = cladding_width
+        self.cladding_thickness = cladding_thickness
         self.cladding = cladding_thickness
         self.core_index = core_index
         self.cladding_index = cladding_index
@@ -350,8 +336,8 @@ def interp(
 
     if centered:
         # electric fields and intensity are centered
-        x0 = EMpy_gpu.utils.centered1d(x0)
-        y0 = EMpy_gpu.utils.centered1d(y0)
+        x0 = (x0[:-1] + x0[1:]) / 2
+        y0 = (y0[:-1] + y0[1:]) / 2
 
     f1r = np.zeros((len(x0), len(y)))
     f1i = np.zeros((len(x0), len(y)))
@@ -388,7 +374,7 @@ def interp1d(x: "np.ndarray", x0: "np.ndarray", f: "np.ndarray", centered: bool)
 
     if centered:
         # electric fields and intensity are centered
-        x0 = EMpy_gpu.utils.centered1d(x0)
+        x0 = (x0[:-1] + x0[1:]) / 2
 
     f1r = np.interp(x, x0, np.real(f[:]))
     f1i = np.interp(x, x0, np.imag(f[:]))

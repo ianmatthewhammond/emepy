@@ -98,8 +98,9 @@ class TestSolver(unittest.TestCase):
         # plot_modes(modes)
         return modes
 
-    def test_test(self):
-        self.assertTrue(True)
+    def test_rectangular_grid(self):
+        solver = MSEMpy(1.55, .5, .22, cladding_width=3, cladding_thickness=2, subpixel=False)
+        np.testing.assert_allclose([np.ptp(solver.x), np.ptp(solver.y)], [3, 2])
 
 
 if __name__ == "__main__":

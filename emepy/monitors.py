@@ -1,9 +1,7 @@
 import numpy as np
 import numpy
-from matplotlib import pyplot as plt
-import matplotlib
 from emepy.tools import interp2d
-plt.rcParams.update({'figure.max_open_warning': 0})
+
 
 
 class Monitor(object):
@@ -81,7 +79,7 @@ class Monitor(object):
         # Set parameters globally
         self.adjoint_n = adjoint_n
         self.dimensions = dimensions
-        self.field = np.zeros(dimensions).astype(complex)
+        self.field = np.zeros(dimensions, dtype=complex)
         self.lengths = grid_z.tolist()
         self.sources = sources
         self.left_source = False
@@ -364,7 +362,7 @@ class Monitor(object):
 
     def visualize(
         self,
-        ax: matplotlib.image.AxesImage = None,
+        ax: "matplotlib.axes.Axes" = None,
         component: str = "Hy",
         axes: str = None,
         location: float = 0,
@@ -397,6 +395,7 @@ class Monitor(object):
         matplotlib.image.AxesImage
             the image used to plot the index profile
         """
+        from matplotlib import pyplot as plt
 
         # Only 2D fields can be generated
         if axes in ["xyz", "yxz", "xzy", "yzx", "zxy", "zyx"]:
@@ -416,7 +415,9 @@ class Monitor(object):
         else:
             raise Exception("Incorrect axes format")
 
-        yn, zn, n = self.get_array(component="n", axes=axes, location=location, z_range=z_range)
+        show_geometry = show_geometry and "n" in self.components
+        if show_geometry:
+            yn, zn, n = self.get_array(component="n", axes=axes, location=location, z_range=z_range)
         y, z, field = self.get_array(component=component, axes=axes, location=location, z_range=z_range)
 
         # Color map lookup table
@@ -469,12 +470,12 @@ class Monitor(object):
 
             # Assign labels
             if not ax:
-                plt.xlabel(np.real(axes[1]))
-                plt.ylabel(np.real(axes[0]))
+                plt.xlabel(axes[1])
+                plt.ylabel(axes[0])
                 plt.title(component)
             else:
-                ax.set_xlabel(np.real(axes[1]))
-                ax.set_ylabel(np.real(axes[0]))
+                ax.set_xlabel(axes[1])
+                ax.set_ylabel(axes[0])
                 ax.set_title(component)
 
         # xy fields
@@ -482,20 +483,20 @@ class Monitor(object):
             if ax:
                 im = ax.imshow(
                     np.rot90(np.real(field)),
-                    extent=[np.real(z[0]), np.real(z[-1]), np.real(y[0]), np.real(y[-1])],
+                    extent=[y[0], y[-1], z[0], z[-1]],
                     cmap=cmap_lookup[component],
                 )
-                ax.set_xlabel(np.real(axes[0]))
-                ax.set_ylabel(np.real(axes[1]))
+                ax.set_xlabel(axes[0])
+                ax.set_ylabel(axes[1])
                 ax.set_title(component)
             else:
                 im = plt.imshow(
                     np.rot90(np.real(field)),
-                    extent=[np.real(z[0]), np.real(z[-1]), np.real(y[0]), np.real(y[-1])],
+                    extent=[y[0], y[-1], z[0], z[-1]],
                     cmap=cmap_lookup[component],
                 )
-                plt.xlabel(np.real(axes[0]))
-                plt.ylabel(np.real(axes[1]))
+                plt.xlabel(axes[0])
+                plt.ylabel(axes[1])
                 plt.title(component)
 
         return im

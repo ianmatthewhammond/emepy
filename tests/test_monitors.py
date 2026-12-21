@@ -3,6 +3,7 @@ import numpy as np
 from matplotlib import pyplot as plt
 import unittest
 import os
+from tempfile import TemporaryDirectory
 
 # Params
 plot = False
@@ -45,11 +46,16 @@ def get_simulation():
 
 class TestMonitors(unittest.TestCase):
     def __init__(self, *args, **kwargs):
-        self.data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "data"))
-        super(TestMonitors, self).__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)
+        tmp = TemporaryDirectory()
+        self.data_dir = tmp.name
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(plt.close, "all")
 
     def analyze_monitor(self, monitor: Monitor, axes=None, key=""):
 
+        self.assertTrue(np.isfinite(monitor.field).all())
+        self.assertGreater(np.max(np.abs(monitor.get_array("Hy")[-1])), 0)
         # Plot index
         plt.figure()
         im1 = monitor.visualize(component="n", axes=axes)
