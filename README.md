@@ -4,6 +4,7 @@ This local development version targets CPU simulation of lossless dielectric
 waveguides with propagating modes. The junction models are experimental.
 Gratings and short tapers in particular need independent convergence checks.
 
+- [Run a robust TE mode converter study](docs/robust.md)
 - [Run agentic autodesign and inspect the optimization record](docs/autodesign.md)
 - [Design an asymmetric mode converter](docs/search.md)
 - [Audit interface power and compare a legacy device with Vector](docs/vector_audit.md)
