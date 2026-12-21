@@ -124,11 +124,15 @@ class EME:
             raise ValueError(f"Missing modal partners {d['unmatched']}. Increase mode_buffer and check convergence")
         return interface
 
-    def propagate_layers(self):
+    def _cell_parts(self):
         sections = self.activated_layers[0]
         parts = [sections[0]]
         for left, right in zip(sections, sections[1:]):
             parts.extend((self._join(left, right), right))
+        return parts
+
+    def propagate_layers(self):
+        parts = self._cell_parts()
         self.parts = parts
         self.networks[0] = ModelTools._prop_all(*parts)
         self.state = 4
@@ -185,6 +189,29 @@ class EME:
             self.propagate_layers()
             self.build_network()
         return self.network.s_parameters(freqs)
+
+    def to_simphony(self, *, sections=False, backend="fg"):
+        """Export a single-wavelength Simphony component with leftN and rightN ports.
+
+        By default freeze the external S matrix. With sections=True assemble
+        each section and join explicitly using Simphony's SAX dependency.
+        """
+        if sections:
+            from copy import copy
+            from emepy.simphony import section_model
+
+            snapshot = copy(self)
+            snapshot.layers = [copy(layer) for layer in self.layers]
+            return section_model(snapshot, backend)
+        self.s_parameters()
+        return self.network.to_simphony()
+
+    def classical_sim(self, *, sections=False, backend="fg"):
+        """Create a Simphony ClassicalSim ready for lasers and detectors."""
+        from simphony.classical import ClassicalSim
+
+        model = self.to_simphony(sections=sections, backend=backend)
+        return ClassicalSim(ckt=model, wl=[self.layers[0].wavelength])
 
     def get_sources(self):
         length = self._get_total_length()

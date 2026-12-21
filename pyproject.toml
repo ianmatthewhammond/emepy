@@ -23,6 +23,7 @@ Repository = "https://github.com/BYUCamachoLab/emepy"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+simphony = ["simphony==0.7.3", "sax==0.14.2", "jax[cpu]==0.4.38"]
 plot = ["matplotlib>=3.8.4"]
 layout = ["gdsfactory>=9.29.1,<10"]
 ann = ["torch", "scikit-learn"]

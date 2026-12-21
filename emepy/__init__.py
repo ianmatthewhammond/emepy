@@ -2,7 +2,7 @@
 
 from importlib import import_module
 
-__version__ = "1.3.0.dev0"
+__version__ = "1.3.0.dev1"
 __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 

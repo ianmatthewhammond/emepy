@@ -7,6 +7,7 @@ Gratings and short tapers in particular need independent convergence checks.
 - [Install and test the CPU wheel](docs/install.md)
 - [Run a device and inspect flux and interface diagnostics](docs/numerics.md)
 - [Read the validation results and limitations](docs/validation.md)
+- [Use modern Simphony with an EME device or its individual sections](docs/simphony.md)
 - [Import a gdsfactory straight or taper and export SAX ports](docs/layout.md)
 
 Install the current checkout with `python -m pip install -e '.[test]'`.

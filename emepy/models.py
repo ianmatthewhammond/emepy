@@ -25,6 +25,12 @@ class Model:
         self.right_pins = [f"right{i}" for i in range(self.right_ports)]
         self.pins = [Pin(self, name) for name in self.left_pins + self.right_pins]
 
+    def to_simphony(self):
+        """Freeze this solved network as a single-wavelength Simphony component."""
+        from emepy.simphony import sampled_model
+
+        return sampled_model(self.wavelength, self.s_params, [p.name for p in self.pins])
+
     def s_parameters(self, freqs=None):
         if freqs is not None and np.size(freqs) != 1:
             raise ValueError("Single-frequency model. Rebuild the layers at each wavelength")
