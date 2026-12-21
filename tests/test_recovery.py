@@ -54,3 +54,24 @@ def test_gradient(h):
     with pytest.raises(RuntimeError):
         region.gradient(*grids, dp=h)
     assert region.design == [1, 2]
+
+
+@pytest.mark.parametrize("smooth", [True, False])
+def test_rectangle_placement_and_sampling(smooth):
+    from emepy import MSEMpy, vertices_to_n
+    x, y = np.linspace(-1, 1, 19)**3, np.linspace(-1, 1, 11)
+    guide = MSEMpy(width=.44, thickness=.33, center=(.4, .2), x=x, y=y, subpixel=smooth,
+                   core_index=3., cladding_index=1.)
+    np.testing.assert_array_equal(guide.x, x)
+    np.testing.assert_array_equal(guide.y, y)
+    a, b = (x[1:]+x[:-1])/2, (y[1:]+y[:-1])/2
+    if smooth:
+        expected = vertices_to_n([(.18, .035), (.62, .035), (.62, .365), (.18, .365)], x, y, True, 3., 1.)
+    else:
+        expected = np.where((abs(a[:, None]-.4) <= .22) & (abs(b-.2) <= .165), 3., 1.)
+    np.testing.assert_allclose(guide.epsfunc(a, b), expected**2, atol=1e-12, rtol=0)
+
+
+def test_public_imports():
+    import emepy
+    assert all(getattr(emepy, name) is not None for name in emepy.__all__)

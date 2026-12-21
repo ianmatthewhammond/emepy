@@ -102,7 +102,7 @@ class Optimization(object):
 
         # Get initial design
         design = list(self.get_design())
-        if dp <= 0:
+        if not np.isfinite(dp) or dp <= 0:
             raise ValueError("dp must be positive")
 
         # Final jacobian setup

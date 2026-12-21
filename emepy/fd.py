@@ -136,6 +136,7 @@ class MSEMpy(ModeSolver):
                 self.core_index,
                 self.cladding_index,
                 profile=self.n,
+                center=center,
                 nx=self.x,
                 ny=self.y,
             )
@@ -150,8 +151,7 @@ class MSEMpy(ModeSolver):
                 self.core_index,
                 self.cladding_index,
             )
-            self.x = ((self.x)[1:] + (self.x)[:-1]) / 2
-            self.y = ((self.y)[1:] + (self.y)[:-1]) / 2
+            # EMpy samples at the centers of the original node grid.
             self.epsfunc = get_epsfunc(
                 None,
                 None,
@@ -160,8 +160,8 @@ class MSEMpy(ModeSolver):
                 self.core_index,
                 self.cladding_index,
                 profile=n,
-                nx=self.x,
-                ny=self.y,
+                nx=(self.x[1:] + self.x[:-1]) / 2,
+                ny=(self.y[1:] + self.y[:-1]) / 2,
             )
 
         self.after_x = self.x
