@@ -6,7 +6,7 @@ compose scattering matrices. Interior eigendecompositions are unnecessary.
 
 from types import SimpleNamespace
 import numpy as np
-from .spectral import interface
+from .spectral import interface, validate_space
 from .autodiff import _star, _jax
 
 
@@ -48,6 +48,7 @@ def evolution(left, right, *, backend="numpy", levels=12, admittance=1.0):
     if backend not in ("numpy", "jax") or not isinstance(levels, int) or not 0 <= levels <= 30:
         raise ValueError("Use numpy or jax and 0 to 30 doublings")
     n = len(left.beta)
+    validate_space(left, right)
     if (
         len(right.beta) != n
         or not left.count

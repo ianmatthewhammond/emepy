@@ -47,7 +47,7 @@ Y = H₀ G₀⁻¹ H₀† + y (I − P)
 b = blockdiag(G₀L, G₀R)⁻¹ [H₀L H₀R]† U − a
 ```
 
-Here a and b are the incident and outgoing vectors, U the common electric trace, and y the ratio of Frobenius norms of H and E from both requested bases. Extra buffer modes are excluded from this estimate. The solver reduces these equations to the column span of the traces and solves all input columns together. Each side satisfies Y E = H₀. Substituting the second equation in the third shows that incoming power minus outgoing power in G₀ is y times the sum of squared norms of (I−P)U on each side. The load is a physical approximation. It omits coherent return from the discarded channels. Repeated discontinuities can accumulate excessive loss even if a single interface looks plausible.
+Here a and b are the incident and outgoing vectors, U the common electric trace, and y the ratio of Frobenius norms of H and E after whitening both requested bases in G₀. See the [interface audit](vector_audit.md) for the coordinate-invariant formula and the two load meters. Extra buffer modes are excluded from this estimate. The solver reduces these equations to the column span of the traces and solves all input columns together. Each side satisfies Y E = H₀. Substituting the second equation in the third shows that incoming power minus outgoing power in G₀ is y times the sum of squared norms of (I−P)U on each side. The load is a physical approximation. It omits coherent return from the discarded channels. Repeated discontinuities can accumulate excessive loss even if a single interface looks plausible.
 
 Other choices expose model dependence.
 

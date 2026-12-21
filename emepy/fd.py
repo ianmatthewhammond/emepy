@@ -102,6 +102,11 @@ class MSEMpy(ModeSolver):
             if true, will use subpixel smoothing, assuming asking for a waveguide cross section and not providing an index map (recommended)
         """
 
+        # Cell averaging removes the nominal center from epsfunc. Preserve
+        # that provenance only when the built-in rectangle set the material.
+        self._nominal_rectangle = None
+        if epsfunc is None and n is None and width is not None and thickness is not None:
+            self._nominal_rectangle = (tuple(center), bool(subpixel))
         self.wl = wl
         self.width = width
         self.thickness = thickness

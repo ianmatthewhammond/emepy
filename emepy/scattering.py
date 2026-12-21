@@ -83,7 +83,31 @@ def _halfspace(e, h, modes):
     return e, h + delta, g, np.linalg.norm(delta) / np.linalg.norm(h)
 
 
-def _admittance(left, right, y):
+def _reference_y(left, right):
+    # A raw norm ratio changes when a degenerate basis is reparametrized.
+    # Measure both norms with the inverse power metric on each side.
+    electric = magnetic = 0.0
+    for e, h, gram in (left, right):
+        # Compute the whitened trace energies from small Grams, preserving
+        # the historical reference exactly for unit orthogonal columns.
+        n = len(gram)
+        energies = np.linalg.solve(gram, np.hstack((e.conj().T @ e, h.conj().T @ h)))
+        electric += np.trace(energies[:, :n]).real
+        magnetic += np.trace(energies[:, n:]).real
+    return np.sqrt(magnetic / electric)
+
+
+def reference_admittance(left_modes, right_modes):
+    """Reference load for a requested subset, before adding buffer modes."""
+
+    def side(modes):
+        e, h = traces(modes)
+        return e, h, propagation_gram(_hermitian(e.conj().T @ h), modes)
+
+    return _reference_y(side(left_modes), side(right_modes))
+
+
+def _admittance(left, right, y, diagnostics=False):
     el, hl, gl, _ = left
     er, hr, gr, _ = right
     gram = block_diag(gl, gr)
@@ -92,13 +116,29 @@ def _admittance(left, right, y):
     # M⁻¹ is block diagonal, including the two E projector terms.
     b = np.column_stack((hl, hr, el, er))
     inner = b.conj().T @ b
-    inverse = block_diag(gram, -(el.conj().T @ el)/y, -(er.conj().T @ er)/y)
-    reduced = inner + 2*y*inverse
+    inverse = block_diag(gram, -(el.conj().T @ el) / y, -(er.conj().T @ er) / y)
+    reduced = inner + 2 * y * inverse
     if np.linalg.cond(reduced) > 1e11:
         raise ValueError("Ill-conditioned interface admittance")
     n = len(gram)
-    w = np.linalg.solve(reduced, 2*inverse[:, :n])
-    return np.linalg.solve(gram, inner[:n] @ w) - np.eye(n)
+    w = np.linalg.solve(reduced, 2 * inverse[:, :n])
+    trace = inner @ w
+    s = np.linalg.solve(gram, trace[:n]) - np.eye(n)
+    if not diagnostics:
+        return s
+    # Power assigned to each unresolved trace subspace, independently of
+    # the power computed from S. Use the small Gram to avoid dense projectors.
+    total = w.conj().T @ trace
+    loads = []
+    for sl in (slice(n, n + len(gl)), slice(n + len(gl), 2 * n)):
+        cross = trace[sl]
+        projected = cross.conj().T @ np.linalg.solve(inner[sl, sl], cross)
+        loads.append(y * _hermitian(total - projected))
+    residual = gram - s.conj().T @ gram @ s - sum(loads)
+    return s, dict(
+        load_gram=np.stack(loads),
+        load_balance_error=float(np.linalg.norm(residual) / np.linalg.norm(gram)),
+    )
 
 
 def _overlap_solution(left, right, el, er, method):
@@ -146,26 +186,32 @@ def junction(left_modes, right_modes, *, method="admittance", diagnostics=False,
     n, m = len(left_modes), len(right_modes)
     if not min(n, m):
         raise ValueError("Need modes on both sides")
+    wavelengths = {getattr(mode, "wl", None) for mode in left_modes + right_modes}
+    wavelengths.discard(None)
+    if len(wavelengths) > 1:
+        raise ValueError("Junction requires one wavelength")
     e, h = traces(left_modes + right_modes)
     el, er = e[:, :n], e[:, n:]
     hl, hr = h[:, :n], h[:, n:]
     if method != "projection" or diagnostics:
         l, r = _halfspace(el, hl, left_modes), _halfspace(er, hr, right_modes)
     if admittance is None and method != "admittance" and not diagnostics:
-        admittance = 1. if method != "least_squares" else None
+        admittance = 1.0 if method != "least_squares" else None
     if admittance is None:
-        # Scalar reference independent of permutations and unitary rotations.
-        admittance = np.linalg.norm(h) / np.linalg.norm(e)
+        admittance = _reference_y((el, hl, l[2]), (er, hr, r[2]))
     if not np.isfinite(admittance) or admittance <= 0:
         raise ValueError("Background admittance must be real and positive")
     sign = np.r_[np.ones(n), -np.ones(m)]
+    extra = {}
     if method == "admittance":
-        s = _admittance(l, r, admittance)
+        if not diagnostics:
+            return _admittance(l, r, admittance)
+        s, extra = _admittance(l, r, admittance, diagnostics=True)
     elif method in ("dual", "balanced"):
         s = _overlap_solution(l, r, el, er, method)
     elif method == "projection":
         directed = h.conj().T @ e
-        lr, rl = directed[:n,n:], directed[n:,:n]
+        lr, rl = directed[:n, n:], directed[n:, :n]
         forward = _project(directed[:n,:n], lr, rl, projection_rcond)
         reverse = _project(directed[n:,n:], rl, lr, projection_rcond)
         s = np.column_stack((forward, np.roll(reverse, n, axis=0)))
@@ -184,19 +230,34 @@ def junction(left_modes, right_modes, *, method="admittance", diagnostics=False,
     v = np.linalg.cholesky(r[2])
     overlap = np.linalg.solve(u, cross) @ np.linalg.inv(v.conj().T)
     singular = np.linalg.svd(overlap, compute_uv=False)
-    rows, cols = linear_sum_assignment(-np.abs(overlap)**2)
+    rows, cols = linear_sum_assignment(-np.abs(overlap) ** 2)
     # Relative to the incident trace, before the half-space completion.
     identity = np.eye(len(s))
+    # Difference of directed port powers must include forward/backward
+    # interference for imperfectly orthogonal sampled traces.
+    directed_flux = block_diag(el.conj().T @ hl, er.conj().T @ hr)
+    net = _hermitian((s + identity).conj().T @ directed_flux @ (s - identity))
     c = block_diag(el.T @ hl, er.T @ hr)
-    fitted = block_diag(el.T @ l[1], er.T @ r[1]) if method in ("admittance","dual","balanced") else c
+    fitted = (
+        block_diag(el.T @ l[1], er.T @ r[1]) if method in ("admittance", "dual", "balanced") else c
+    )
     return s, dict(
-        method=method, admittance=float(admittance), singular=singular,
-        matches=list(zip(rows.tolist(), cols.tolist())), overlap=overlap,
+        **extra,
+        method=method,
+        admittance=float(admittance),
+        singular=singular,
+        matches=list(zip(rows.tolist(), cols.tolist())),
+        overlap=overlap,
         rank=int(np.sum(singular > 1e-3 * singular[0])),
         condition=float(singular[0] / singular[-1]) if singular[-1] else np.inf,
-        flux_gain=flux_gain(s, measured), gram=measured,
-        propagation_gram=gram, propagation_gain=flux_gain(s, gram),
-        fitted_reciprocity_error=np.linalg.norm(fitted @ s - s.T @ fitted.T) / np.linalg.norm(fitted),
+        flux_gain=flux_gain(s, measured),
+        gram=measured,
+        net_outward_fraction=net.diagonal().real / measured.diagonal().real,
+        worst_net_outward=float(eigvalsh(net, measured)[-1]),
+        propagation_gram=gram,
+        propagation_gain=flux_gain(s, gram),
+        fitted_reciprocity_error=np.linalg.norm(fitted @ s - s.T @ fitted.T)
+        / np.linalg.norm(fitted),
         reciprocity_error=np.linalg.norm(c @ s - s.T @ c.T) / np.linalg.norm(c),
         h_adjustment=(l[-1], r[-1]),
         e_residual=np.linalg.norm((e * sign) @ (identity + s), axis=0) / np.linalg.norm(e, axis=0),

@@ -318,7 +318,7 @@ class Vector:
             h[:, :n] *= sign
         return _Basis(beta, e, h, n, self)
 
-    def _check(self, s):
+    def _check(self, s, left, right):
         if not np.isfinite(s).all():
             raise ArithmeticError("Nonfinite vector scattering matrix")
         gain = np.linalg.norm(s, 2) ** 2
@@ -330,7 +330,21 @@ class Vector:
             if self.strict:
                 raise ArithmeticError(message)
             warnings.warn(message, RuntimeWarning, stacklevel=3)
-        return s
+        report = self._power_report(s, left, right)
+        if (
+            report["aperture_gain"] > 1 + self.gain_tol
+            or report["worst_net_outward"] > self.gain_tol
+        ):
+            message = (
+                f"Physical aperture flux exceeds the gain tolerance "
+                f"(outgoing ratio {report['aperture_gain']:.6g}, "
+                f"net outward {report['worst_net_outward']:.6g}). "
+                "Check the port window, harmonic order and stretch."
+            )
+            if self.strict:
+                raise ArithmeticError(message)
+            warnings.warn(message, RuntimeWarning, stacklevel=3)
+        return report
 
     def solve(self, widths, lengths):
         """One more section on each end than interior lengths."""
@@ -346,15 +360,58 @@ class Vector:
         if not layers[0].count or not layers[-1].count:
             raise ValueError("Missing guided lead. Refine the basis or expand the domain")
         solution = cascade(layers, lengths)
-        self._check(solution.s)
-        if self.strict:
-            report = self.power_report(solution)
-            if (
-                report["aperture_gain"] > 1 + self.gain_tol
-                or report["worst_net_outward"] > self.gain_tol
-            ):
-                raise ArithmeticError("Physical aperture flux exceeds the gain tolerance")
+        self._check(solution.s, layers[0], layers[-1])
         return solution
+
+    def solve_eme(self, device):
+        """Run a second solver on a finite nominal rectangular EME layout.
+
+        All original sections remain inside the physical reference planes.
+        The exterior half spaces duplicate the entrance and exit materials.
+        The original EME network, grid, requested modes, monitors and internal
+        sources are independent of this calculation.
+        """
+        from .fd import MSEMpy
+
+        if device.num_periods != 1 or not device.layers:
+            raise ValueError("Supply a nonempty single-period stack, or use Vector.periodic")
+        sections, lengths = [], []
+        for layer in device.layers:
+            m = layer.mode_solver
+            nominal = getattr(m, "_nominal_rectangle", None)
+            if type(m) is not MSEMpy or nominal is None:
+                raise ValueError("Only built-in nominal MSEMpy rectangles can be translated")
+            if self.wavelength != layer.wavelength or self.wavelength != m.wl:
+                raise ValueError("Match the Vector wavelength to each layer")
+            if self.clad != m.cladding_index or m.PML or m.boundary != "0000":
+                raise ValueError(
+                    "Use the same cladding index and ordinary rectangular FD boundaries"
+                )
+            (x, y), subpixel = nominal
+            section = Rectangle(m.width, m.thickness, x, y, m.core_index)
+            self._rects(section)
+            for axis, center, size in [(m.x, x, m.width), (m.y, y, m.thickness)]:
+                if center - size / 2 < axis[0] or center + size / 2 > axis[-1]:
+                    raise ValueError("The nominal guide is cropped by the original mesh")
+            # A caller may have changed either the profile or the descriptive
+            # attributes since construction. Verify what the FD grid sees.
+            expected = MSEMpy(
+                wl=m.wl,
+                width=m.width,
+                thickness=m.thickness,
+                core_index=m.core_index,
+                cladding_index=m.cladding_index,
+                x=m.x,
+                y=m.y,
+                center=(x, y),
+                subpixel=subpixel,
+            )
+            xc, yc = ((axis[1:] + axis[:-1]) / 2 for axis in (m.x, m.y))
+            if not np.array_equal(m.epsfunc(xc, yc), expected.epsfunc(xc, yc)):
+                raise ValueError("Material no longer matches the nominal rectangle")
+            sections.append(section)
+            lengths.append(layer.length)
+        return self.solve([sections[0], *sections, sections[-1]], lengths)
 
     def vjp(self, widths, lengths, seed):
         """Differentiate real(sum(seed*S)) for interior widths and lengths."""
@@ -420,12 +477,15 @@ class Vector:
             dl[j] = -0.5 * np.imag(np.sum(dh * fb))
         return dl
 
-    def periodic(self, left_width, right_width, left_length, right_length, count):
+    def periodic(
+        self, left_width, right_width, left_length, right_length, count, *, return_report=False
+    ):
         """Guided S matrix of count alternating pairs by binary doubling.
 
         Reference planes are at the entrance of the first left section and
         the exit of the last right section. The leads have matching widths.
         All channels connect internally. Only external ports are truncated.
+        Pass return_report=True to return the matrix and guided power diagnostics.
         """
         if not isinstance(count, (int, np.integer)) or count < 1:
             raise ValueError("Expected a positive period count")
@@ -446,7 +506,9 @@ class Vector:
         )
         raw, _ = repeat(cell, SimpleNamespace(s_params=r[None]), count)
         ports = np.r_[: a.count, n : n + b.count]
-        return self._check(raw[np.ix_(ports, ports)])
+        s = raw[np.ix_(ports, ports)]
+        report = self._check(s, a, b)
+        return (s, report) if return_report else s
 
     @cached_property
     def _aperture(self):
@@ -466,6 +528,9 @@ class Vector:
         Hermitian metric of each port. Net flux includes forward/backward
         interference of the retained guided waves.
         """
+        return self._power_report(solution.s, solution.layers[0], solution.layers[-1])
+
+    def _power_report(self, s, left, right):
         from scipy.linalg import eigvalsh
 
         wx, wy = self._aperture
@@ -480,14 +545,13 @@ class Vector:
             fraction = np.real(np.sum(ex.conj() * (wx @ ex), axis=0)) / norm
             return e.conj().T @ w @ h, fraction
 
-        a, fa = lead(solution.layers[0])
-        b, fb = lead(solution.layers[-1])
+        a, fa = lead(left)
+        b, fb = lead(right)
         M = block_diag(a, b)
         herm = lambda mat: (mat + mat.conj().T) / 2
         gram = herm(M)
         if np.min(np.linalg.eigvalsh(gram)) < 1e-10:
             raise ValueError("Unresolved physical port flux")
-        s = solution.s
         power = gram.diagonal().real
         outgoing = herm(s.conj().T @ gram @ s)
         eye = np.eye(len(s))

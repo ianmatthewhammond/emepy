@@ -6,8 +6,9 @@ basis are matched. Converge the box and the two orders together.
 """
 
 from dataclasses import dataclass
+import warnings
 import numpy as np
-from scipy.linalg import block_diag, eig, solve
+from scipy.linalg import block_diag, eig, solve, LinAlgWarning
 
 from .materials import Si, SiO2
 
@@ -102,7 +103,8 @@ class Strip:
         return k * np.eye(dim) - grad @ inv_z @ grad.T / k, k * eps - curl.T @ curl / k
 
     def modes(self, width):
-        return modes(*self.operators(width))
+        tag = ("strip", tuple(self.order), tuple(self.box), self.wavelength)
+        return modes(*self.operators(width), trace_space=tag)
 
     def solve(self, widths, lengths):
         """Widths include both semi-infinite leads. Lengths are interior only."""
@@ -118,13 +120,14 @@ class Modes:
     beta: np.ndarray
     e: np.ndarray
     h: np.ndarray
+    trace_space: tuple | None = None
 
     @property
     def count(self):
         return int(np.count_nonzero(self.beta.imag == 0))
 
 
-def modes(p, q):
+def modes(p, q, *, trace_space=None):
     """Outgoing square roots, unit-power traveling columns and finite reactive columns."""
     values, e = eig(p @ q)
     if np.min(abs(values)) <= 1e-9 * np.max(abs(values)):
@@ -155,22 +158,58 @@ def modes(p, q):
         s = np.sign(e[np.argmax(abs(e[:, j])), j].real) / np.sqrt(flux)
         e[:, j] *= s
         h[:, j] *= s
-    if not len(active):
-        raise ValueError("No propagating mode")
     gram = e[:, active].T @ h[:, active]
-    if np.linalg.norm(gram - np.eye(len(active)), ord=np.inf) > 1e-7:
+    if len(active) and np.linalg.norm(gram - np.eye(len(active)), ord=np.inf) > 1e-7:
         raise ValueError("Propagating basis failed power orthogonality. Change the box or order")
-    return Modes(beta, e, h)
+    return Modes(beta, e, h, trace_space)
+
+
+def validate_space(left, right):
+    """Reject traces in known, different transverse coordinates or wavelengths."""
+    a, b = (getattr(layer, "trace_space", None) for layer in (left, right))
+    if a is not None and b is not None and a != b:
+        raise ValueError("Incompatible trace spaces. Match transverse basis, grid and wavelength")
+    n = len(left.e)
+    if not n or any(np.shape(m) != (n, n) for m in (left.e, left.h, right.e, right.h)):
+        raise ValueError("Require square complete traces with equal dimensions")
+
+
+def _coupled_interface(l, r):
+    # Balance the two continuity equations and modal units independently.
+    # This route also works when a separate E or H elimination is singular.
+    e = np.hstack((l.e, -r.e))
+    h = np.hstack((l.h, r.h))
+    et, ht = np.max(abs(e)), np.max(abs(h))
+    if not (et > 0 and ht > 0):
+        raise ValueError("Missing tangential trace")
+    e, h = e / et, h / ht
+    scale = np.maximum(np.max(abs(e), axis=0), np.max(abs(h), axis=0))
+    if np.any(scale == 0):
+        raise ValueError("Empty modal trace")
+    lhs = np.vstack((e, h)) / scale
+    rhs = lhs.copy()
+    rhs[: len(e)] *= -1
+    return solve(lhs, rhs) * scale / scale[:, None]
 
 
 def interface(l, r):
     """Simultaneous continuity of both tangential traces, all retained channels."""
-    # a_l+b_l = C (b_r+a_r), a_l-b_l = D (b_r-a_r)
-    c = solve(l.e, r.e)
-    d = solve(l.h, r.h)
-    n = len(c)
-    eye = np.eye(n)
-    t = solve(c + d, np.hstack([2 * eye, d - c]))
+    validate_space(l, r)
+    # a_l+b_l = C (b_r+a_r), a_l-b_l = D (b_r-a_r). Avoid cancellation
+    # if one of the separate inversions magnifies the traces excessively.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", LinAlgWarning)
+            c = solve(l.e, r.e)
+            d = solve(l.h, r.h)
+            for a, b, x in ((l.e, r.e, c), (l.h, r.h, d)):
+                if np.max(abs(x)) * np.max(abs(a)) > 1e6 * np.max(abs(b)):
+                    raise LinAlgWarning("Ill-conditioned separate trace elimination")
+            n = len(c)
+            eye = np.eye(n)
+            t = solve(c + d, np.hstack([2 * eye, d - c]))
+    except (np.linalg.LinAlgError, LinAlgWarning):
+        return _coupled_interface(l, r)
     return np.vstack((c @ t + np.hstack([-eye, c]), t))
 
 
@@ -201,6 +240,8 @@ def cascade(layers, lengths):
         or not np.all(np.isfinite(lengths) & (lengths >= 0))
     ):
         raise ValueError("Need one finite nonnegative length per interior layer")
+    if len(layers) < 2 or not layers[0].count or not layers[-1].count:
+        raise ValueError("Need two leads with propagating ports")
     n = len(layers[0].beta)
     if any(len(layer.beta) != n for layer in layers):
         raise ValueError("All layers must share one complete transverse basis")
@@ -210,9 +251,16 @@ def cascade(layers, lengths):
     source = np.eye(n, nb) @ drive[na:]
     load = np.zeros((n, n), complex)
     history = []
+    # Repeated sections often reuse the identical mode objects. Retain one
+    # interface at a time, since each contains four dense mode blocks.
+    previous = None
     for i in reversed(range(len(layers) - 1)):
         l, r = layers[i : i + 2]
-        s = interface(l, r)
+        if previous is not None and previous[0] is r and previous[1] is l:
+            s = np.roll(previous[2], (n, n), axis=(0, 1))
+        else:
+            s = interface(l, r)
+        previous = (l, r, s)
         # Incoming from right = load @ outgoing to right + source.
         resp = solve(np.eye(n) - s[n:, n:] @ load, np.hstack((s[n:, :n], s[n:, n:] @ source)))
         reflection = s[:n, :n] + s[:n, n:] @ load @ resp[:, :n]

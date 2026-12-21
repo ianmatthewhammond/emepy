@@ -2,6 +2,8 @@
 
 `emepy.vector.Vector` is an experimental CPU solver for nonmagnetic, lossless, isotropic dielectric structures. All lengths are in µm. Use it to check radiation, abrupt steps, offset rectangular cores and sampled permittivity maps. Compare several orders, physical windows, padding widths and stretch values before interpreting results. The fastest convergence check is the propagation constant of the input guide.
 
+See the [interface audit](vector_audit.md) for the EME adapter and consistent explicit and periodic aperture checks.
+
 ## A narrow guide, a wider section and a narrow guide
 
 ```python

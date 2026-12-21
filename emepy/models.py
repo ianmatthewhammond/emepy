@@ -94,12 +94,17 @@ class ModelTools:
 
     @staticmethod
     def _prop_all(*models):
+        wavelengths = {getattr(m, "wavelength", None) for m in models}
+        wavelengths.discard(None)
+        if len(wavelengths) > 1:
+            raise ValueError("Cascade requires one wavelength")
+        wavelength = next(iter(wavelengths), None)
         result, *rest = models
         for other in rest:
             if result.right_ports != other.left_ports:
                 raise ValueError("Incompatible internal ports")
             s = star(result.s_parameters()[0], other.s_parameters()[0], result.right_ports)
-            result = Model(s, result.left_ports, result.wavelength)
+            result = Model(s, result.left_ports, wavelength)
         return result
 
     @staticmethod

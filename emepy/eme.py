@@ -5,7 +5,7 @@ import numpy as np
 from emepy.fields import amplitudes, coefficients, fill
 from emepy.network import repeat
 from emepy.basis import ModeCache, key
-from emepy.scattering import unmatched, flux_gram, flux_gain, propagation_gram, traces
+from emepy.scattering import unmatched, flux_gram, flux_gain, propagation_gram, reference_admittance
 from scipy.linalg import block_diag
 from emepy.models import Layer, Model, ModelTools, InterfaceMultiMode, InterfaceSingleMode
 from emepy.monitors import Monitor
@@ -113,8 +113,9 @@ class EME:
         cls = InterfaceSingleMode if left.num_modes == right.num_modes == 1 else InterfaceMultiMode
         options = {}
         if self.mode_buffer and self.method == "admittance":
-            e,h = traces(left.modes[:-self.mode_buffer]+right.modes[:-self.mode_buffer])
-            options["admittance"] = np.linalg.norm(h)/np.linalg.norm(e)
+            options["admittance"] = reference_admittance(
+                left.modes[:-self.mode_buffer], right.modes[:-self.mode_buffer]
+            )
         interface = cls(left, right, method=self.method, **options)
         d = interface.diagnostics
         d["unmatched"] = unmatched(d["overlap"], left.modes, right.modes,
@@ -189,6 +190,19 @@ class EME:
             self.propagate_layers()
             self.build_network()
         return self.network.s_parameters(freqs)
+
+    def vector_solve(self, model):
+        """Re-solve nominal MSEMpy rectangles in a supplied Vector model.
+
+        Returns a separate Solution with that solver's guided ports. The
+        original network, monitor drives, projection method and caches are
+        untouched. See docs/vector_audit.md for the supported geometry.
+        """
+        from .vector import Vector
+
+        if not isinstance(model, Vector):
+            raise TypeError("Expected a Vector solver")
+        return model.solve_eme(self)
 
     def network_gradient(self, source=0, target=None):
         """Return |S[target,source]|², layer length and component S derivatives."""
