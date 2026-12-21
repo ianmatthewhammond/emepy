@@ -9,7 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 unset PYTHONPATH PYTHONHOME
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 MPLBACKEND=Agg
-export MPLCONFIGDIR="$work/mpl" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export MPLCONFIGDIR="${EMEPY_MPL_CACHE:-$work/mpl}" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd "$work"
 "$uv" venv --python "$version" builder
 "$uv" pip install --python builder/bin/python build setuptools wheel
@@ -46,4 +46,4 @@ assert s.shape == (1, 2, 2)
 np.testing.assert_allclose(abs(s[0]), [[0, 1], [1, 0]], atol=1e-8)
 PY
 if [[ ${1:-} == --smoke-only ]]; then exit 0; fi
-"$py" -I -m pytest --import-mode=importlib -o cache_dir="$work/cache" "$root/tests" "$@"
+"$py" -I -m pytest --import-mode=importlib -p no:cacheprovider "$root/tests" "$@"

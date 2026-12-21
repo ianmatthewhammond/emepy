@@ -1,26 +1,18 @@
-# EMEPy 1.2.3 Eigenmode Expansion Tool for Python
+# EMEPy · eigenmode expansion in Python
 
-<p align="center">
-    <img src="docs/images/logo.png" alt="drawing" width="500"/>
-</p>
+This local development version targets CPU simulation of lossless dielectric
+waveguides with propagating modes. The junction models are experimental.
+Gratings and short tapers in particular need independent convergence checks.
 
+- [Install and test the CPU wheel](docs/install.md)
+- [Run a device and inspect flux and interface diagnostics](docs/numerics.md)
+- [Read the validation results and limitations](docs/validation.md)
+- [Import a gdsfactory straight or taper and export SAX ports](docs/layout.md)
 
-
-### An open source tool for simulating EM fields in python using the Eigenmode Expansion Method (EME). Employs neural networks as a means for accelerating the cross sectional field profile generation process.
-
-## Installation
-
-Clone the repo
-
-    git clone git@github.com:BYUCamachoLab/emepy.git
-
-Install the development version of emepy using pip:
-
-    pip install -e .
-
-Or collect the most recent publication to pip
-
-    pip install emepy
+Install the current checkout with `python -m pip install -e '.[test]'`.
+Run `bash validation/run.sh` with uv for isolated Python 3.11 and 3.12
+wheel builds and tests. Public releases and the older examples below may
+use the earlier Simphony API.
 
 ## Docs
 

@@ -2,7 +2,7 @@
 from collections import OrderedDict
 from copy import deepcopy, copy
 from hashlib import sha256
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from functools import lru_cache
 
 import numpy as np
@@ -13,12 +13,15 @@ from emepy.models import ActivatedLayer
 
 @lru_cache(maxsize=1)
 def _version():
-    return version("ElectroMagneticPython")
+    try:
+        return version("ElectroMagneticPython")
+    except PackageNotFoundError:
+        return None
 
 
 def key(solver, count):
     """Unknown backends must opt in via a future adapter. Never hash object repr."""
-    if type(solver) is not MSEMpy:
+    if type(solver) is not MSEMpy or _version() is None:
         return None
     x, y = solver.x, solver.y
     xc, yc = (x[1:]+x[:-1])/2, (y[1:]+y[:-1])/2

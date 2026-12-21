@@ -1,4 +1,5 @@
-"""Serial eigenmode expansion."""
+"""Eigenmode expansion with optional distributed mode solves."""
+import warnings
 import numpy as np
 
 from emepy.fields import amplitudes, coefficients, fill
@@ -51,6 +52,12 @@ class EME:
     def _invalidate(self):
         self.network = None
         self.networks = {}
+        self.full_network = None
+        self.parts = []
+        self.field_passes = 0
+        self.return_join = None
+        self.join_count = 0
+        self.flux_gain = self.propagation_gain = None
         self.activated_layers = {}
         self.state = 0
         self.signature = None
@@ -148,6 +155,12 @@ class EME:
         self.propagation_gram = block_diag(propagation_gram(gl,left), propagation_gram(gr,right))
         self.flux_gain = flux_gain(result.s_params[0], self.flux_gram)
         self.propagation_gain = flux_gain(result.s_params[0], self.propagation_gram)
+        if self.flux_gain > 1.001 or self.propagation_gain > 1.001:
+            warnings.warn(
+                f"Coherent power gain exceeds tolerance (sampled {self.flux_gain:.6g}, "
+                f"model {self.propagation_gain:.6g}). Refine the grid and basis before using this S matrix.",
+                RuntimeWarning, stacklevel=2,
+            )
         self.signature = self._signature()
         self.state = 6
 
@@ -162,13 +175,15 @@ class EME:
 
     def _signature(self):
         signature = (self.num_periods, self.mode_buffer, self.method, self.require_partner, tuple(
-            (id(l.mode_solver), l.length, l.wavelength, l.num_modes, key(l.mode_solver, l.num_modes + self.mode_buffer))
+            (l.length, l.wavelength, l.num_modes, key(l.mode_solver, l.num_modes + self.mode_buffer))
             for l in self.layers))
         return None if any(k[-1] is None for k in signature[-1]) else signature
 
     def s_parameters(self, freqs=None):
         if self.network is None or self.signature is None or self.signature != self._signature():
-            self.propagate()
+            self.solve_modes()
+            self.propagate_layers()
+            self.build_network()
         return self.network.s_parameters(freqs)
 
     def get_sources(self):
@@ -176,7 +191,7 @@ class EME:
         sources = {0: []}
         for monitor in self.monitors + self.custom_monitors:
             for source in monitor.sources:
-                period = min(int(source.z / length), self.num_periods-1)
+                period = min(int(source.z / length), self.num_periods-1) if length else 0
                 group = sources.setdefault(period, [])
                 if source not in group:
                     group.append(source)
@@ -214,7 +229,6 @@ class EME:
         monitor = Monitor(axes, dimensions, components, z_range, x, y, z, location,
                           sources=list(sources or []), total_length=total)
         self.monitors.append(monitor)
-        self.network = None
         return monitor
 
     def field_propagate(self, left_coeffs=None, right_coeffs=None):
@@ -231,6 +245,7 @@ class EME:
             r = coefficients(right_coeffs, self.network.right_ports)
             monitor.left_source, monitor.right_source = bool(np.any(l)), bool(np.any(r))
             tag = tuple((src.z, src.k, tuple(src.mode_coeffs)) for src in monitor.sources)
+            tag = (tag, l.tobytes(), r.tobytes())
             if tag not in computed:
                 computed[tag] = amplitudes(self, monitor.sources,
                                            coefficients(l,self.full_network.left_ports),
@@ -241,10 +256,8 @@ class EME:
     def draw(self, z_range=None, mesh_z=200, plot_sources=True, plot_xy_sources=True):
         """Draw the sampled index without solving for modes."""
         sources = [s for group in self.get_sources().values() for s in group] if plot_sources else []
-        old = self.network
         mon = self.add_monitor("xz", components=["n"], z_range=z_range, mesh_z=mesh_z, sources=sources)
         self.monitors.pop()
-        self.network = old
         if plot_xy_sources:
             mon.xy_monitors = [m for m in self.monitors if m.axes == "xy"]
         boundaries = np.cumsum([l.length for l in self.layers]*self.num_periods)

@@ -115,3 +115,31 @@ def test_logarithmic_work(p):
     eme = EME(cell(), num_periods=p)
     eme.propagate()
     assert eme.period_products <= 2*int(np.ceil(np.log2(p)))
+
+
+def test_port_query_preserves_excitation():
+    eme = EME(cell())
+    monitor = eme.add_monitor(grid_z=[.01,.2], components=["Hy"])
+    eme.propagate([], [1j])
+    expected = monitor.field.copy()
+    new = eme.add_monitor(grid_z=[.1], components=["Ex"])
+    eme.s_parameters()
+    np.testing.assert_array_equal(monitor.field, expected)
+    assert not new.field.any()
+    assert not Source(.5,[1],-1).k and not Source(.5,[1],0).k
+
+
+def test_cache_hit_isolation_and_wavelength_change():
+    def guide(wl):
+        return Layer(MSEMpy(wl,.5,.22,mesh=28),1,wl,.2)
+    eme = EME([guide(1.55),guide(1.55)])
+    eme.propagate()
+    a,b=eme.activated_layers[0]
+    assert not np.shares_memory(a.modes[0].Ex,b.modes[0].Ex)
+    b.modes[0].Ex.fill(0)
+    eme.propagate()
+    assert all(np.any(o.modes[0].Ex) for o in eme.activated_layers[0])
+    assert eme.cache.solves==1
+    eme.layers=[guide(1.54)]
+    eme.s_parameters()
+    assert eme.cache.solves==2
