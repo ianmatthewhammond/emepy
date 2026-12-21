@@ -245,38 +245,29 @@ class Optimization(object):
         return trapezoid(trapezoid(term1 + term2, y, axis=1), x, axis=0)
 
     def objective_gradient(self, monitor: "Monitor"):
-        """Computes the objective function gradient to the sources for the adjoint formulation"""
+        """Return forward fundamental amplitude and power at an output xy plane.
 
-        # Compute power in end
-        x, y, Ex = monitor.get_array(component="Ex")
-        _, _, Ey = monitor.get_array(component="Ey")
-        _, _, Hx = monitor.get_array(component="Hx")
-        _, _, Hy = monitor.get_array(component="Hy")
+        The amplitude equals the Wirtinger derivative of power with respect
+        to its conjugate. Fit every forward and backward field on this plane
+        so numerical cross overlaps do not contaminate the port readout.
+        """
+        from .scattering import traces, _weights
 
-        # Reference mode
-        if self.eme.am_master():
-            reference_mode = self.eme.activated_layers[0][-1].modes[0]
-            r_Ex = reference_mode.Ex
-            r_Ey = reference_mode.Ey
-            r_Hx = reference_mode.Hx
-            r_Hy = reference_mode.Hy
-            norm = np.abs(self.overlap(r_Ex, r_Ey, r_Hx, r_Hy, r_Ex, r_Ey, r_Hx, r_Hy, x, y))
-            r_Ex = r_Ex / norm
-            r_Ey = r_Ey / norm
-            r_Hx = r_Hx / norm
-            r_Hy = r_Hy / norm
-
-            # Compute overlap
-            overlap = self.overlap(Ex, Ey, Hx, Hy, r_Ex, r_Ey, r_Hx, r_Hy, x, y)
-        else:
-            overlap = 0
-
-        if self.eme.parallel:
-            overlap = self.eme.comm.bcast(overlap, root=0)
-
-        # Wirtinger derivative with respect to the complex conjugate of
-        # the outgoing coefficient. This is a monitor diagnostic only.
-        return np.conj(overlap), np.abs(overlap) ** 2
+        if monitor.axes != "xy":
+            raise ValueError("Expected an xy plane in the output layer")
+        x, y, ex = monitor.get_array(component="Ex")
+        ey, hx, hy = [monitor.get_array(component=name)[2] for name in ("Ey", "Hx", "Hy")]
+        modes = self.eme.activated_layers[0][-1].modes
+        if not np.array_equal(x, modes[0].x) or not np.array_equal(y, modes[0].y):
+            raise ValueError("Expected the output mode grid")
+        e, h = traces(modes)
+        w = np.sqrt(np.outer(_weights(x), _weights(y)))
+        rhs = np.concatenate([(w * field).ravel() for field in (ex, ey, hy, -hx)])
+        basis = np.block([[e, e], [h, -h]])
+        coefficients, _, rank, _ = np.linalg.lstsq(basis, rhs, rcond=1e-11)
+        if rank < basis.shape[1]:
+            raise ValueError("Ambiguous output mode decomposition")
+        return coefficients[0], abs(coefficients[0]) ** 2
 
     def set_adjoint_sources(self, f_x: complex = 0 + 0j):
         """Legacy diagnostic excitation at the exterior of the final layer."""

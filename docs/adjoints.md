@@ -1,9 +1,10 @@
 # Shape derivatives and close interfaces
 
-EMEPy has two numerical paths. Choose the device model before you optimize. Always compare a gradient against finite differences of the same objective and repeat the experiment on a finer discretization.
+Select a numerical model before you optimize. Always compare a gradient against finite differences of the same objective and repeat the experiment on a finer discretization.
 
 | API | Forward model | Derivative | Limits |
 |---|---|---|---|
+| `Planar.value_and_grad(epsilon, lengths)` | Scalar 2D TE expansion with stretched transverse boundaries | Per-pixel adjoint, fixed leads | Isolated guided ports and real scalar permittivity |
 | `eme.network_gradient()` | Existing EME layers, modes and junctions | Reverse the star products, including feedback, hidden modes and repeated cells | Layer lengths and component scattering matrices. Holding cross sections fixed |
 | `Optimization.optimize(design)` | Existing EME, with its selected junction | Centered differences, two solves per coordinate, plus the center | Diagnostic and compatibility path. Depends on the grid, mode selection and difference step |
 | `Taper.value_and_grad(strip, design)` | Complete finite spectral expansion of a centered rectangular dielectric strip | Multimode reciprocal adjoint plus exact geometry derivatives | Fixed leads, one mirror symmetry sector, lossless dielectrics, PEC transverse box |
@@ -76,4 +77,25 @@ For a simple root, d.reduced[0,0] is dβ/dw. The stacked E and H derivatives in 
 
 For an existing EME object, `g = eme.network_gradient(source=0, target=None)` differentiates the squared magnitude of a single scattering coefficient. The default target is the first right port. The ports are numbered from zero with the left ports first. The derivative is independent of monitor drives. Each entry of g.lengths varies all copies of that layer together. For a real perturbation to a local parameter, contract each component change as `np.real(np.sum(g.parts[k] * delta_s))` and include g.return_join for a periodic return. The conjugation is already in the seed. Forward and transposed star products give the two local incident maps. Repeated blocks accumulate both contributions to the same array, preserving logarithmic scaling with the period count.
 
-The historical backward-monitor product returned wrong signs and depended on the sampling density. Calling compute_final_gradient now raises an explanatory error. The older optimize method preserves its three outputs, uses the actual port objective and returns centered finite differences of that objective. The legacy diagnostic overlap is for an isolated normalized reference mode. It is not an exact projection in a nonorthogonal basis. The port coefficients remain authoritative. The analytical strip adjoint is opt-in. Do not interchange gradients of the two numerical models.
+The historical backward-monitor product returned wrong signs and depended on the sampling density. Calling compute_final_gradient now raises an explanatory error. The older optimize method preserves its three outputs, uses the actual port objective and returns centered finite differences of that objective. The output monitor fits the forward and backward traces of every retained mode simultaneously. The port coefficients remain authoritative. The analytical strip adjoint is opt-in. Do not interchange gradients of the two numerical models.
+
+## Planar index maps
+
+Use `Planar` for scalar 2D TE experiments with arbitrary transverse profiles. The electric field points out of the device plane. The API takes **relative permittivity**. Square the real refractive index first. Each row describes one transverse section sampled on model.x. The solver adds homogeneous cladding and complex-stretched cells on both sides. Only the first and last rows serve as external leads. Lengths and gradient rows correspond to the interior sections.
+
+```python
+from emepy import Planar
+import numpy as np
+
+model = Planar(n=40, extent=1., wavelength=1.55)
+x = model.x
+lead = np.where(abs(x) < .13, 3.4757**2, model.clad**2)
+middle = model.clad**2 + 9 * np.exp(-(x/.18)**4)
+epsilon = np.stack([lead, middle, lead])
+power, d_power_d_epsilon = model.value_and_grad(epsilon, [.4])
+print(power, d_power_d_epsilon.shape)
+```
+
+For a geometry derivative, multiply this array by the derivative of the sampled permittivity with respect to the chosen coordinate and sum. The calculation uses a complex symmetric transverse finite difference operator, the unconjugated reciprocity pairing and the diagonal of the integrated forward and detector fields. The derivative of the optical power is real. Use a smooth material map for a shape gradient. An abrupt binary threshold produces zero slope for most subpixel motions.
+
+The default sample spacing is extent/n. Both endpoints are reserved for cladding and the physical grid has 2n−1 points. In the fixed leads this experimental implementation selects traveling modes with real β above the cladding light line and absolute imaginary β below 0.001 per µm. Check that the selected modes remain confined and stable under increased extent, finer spacing and a change of padding. Inspect `solution.layers[0].count` and `solution.layers[-1].count` before interpreting port indices. Avoid nearly degenerate lead modes, cutoff, or changing the chosen channel between solves. With complex stretching the exterior absorption and normalization of weakly confined modes require independent convergence checks. The vector strip solver uses a different boundary condition and a different polarization model.

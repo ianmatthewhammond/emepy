@@ -2,12 +2,13 @@
 
 from importlib import import_module
 
-__version__ = "1.3.0.dev2"
+__version__ = "1.3.0.dev3"
 __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
     "design": "Taper",
+    "planar": "Planar",
     "spectral": "Strip",
     "eme": "EME am_master",
     "mode": "EigenMode Mode Mode1D",
