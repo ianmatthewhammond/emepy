@@ -12,6 +12,7 @@ class _Basis:
     e: np.ndarray
     h: np.ndarray
     count: int
+    trace_space: tuple = ()
 
 
 class Planar:
@@ -39,6 +40,7 @@ class Planar:
         v = np.asarray([extent, wavelength, clad, padding, stretch])
         if not np.isrealobj(v) or not np.all(np.isfinite(v) & (v > 0)):
             raise ValueError("Expected finite positive dimensions, index and stretch")
+        self.trace_space = ("planar", n, extent, wavelength, padding, cells, stretch)
         self.k = 2 * np.pi / wavelength
         self.clad = clad
         self.dx = extent / n
@@ -64,19 +66,7 @@ class Planar:
         ):
             raise ValueError("Need positive real relative permittivity on the physical grid")
         eps = np.pad(eps.astype(float), self.cells, constant_values=self.clad**2)
-        values, e = eig(self._lap + self.k**2 * np.diag(eps))
-        beta = np.sqrt(values)
-        if np.min(abs(beta)) < 1e-6 * self.k:
-            raise ValueError("Channel near cutoff")
-        guided = (beta.real > self.k * self.clad) & (abs(beta.imag) < 0.001)
-        beta[(beta.imag < 0) & ~guided] *= -1
-        order = np.lexsort((-beta.real, ~guided))
-        e, beta = e[:, order], beta[order]
-        norm = np.sqrt(np.sum(e * e, axis=0) * beta / self.k)
-        if np.min(abs(norm)) < 1e-7:
-            raise ValueError("Defective complex-stretched mode basis")
-        e = e / norm
-        return _Basis(beta, e, e * (beta / self.k), int(guided.sum()))
+        return _outgoing(self._lap + self.k**2 * np.diag(eps), self.k, self.clad, self.trace_space)
 
     def solve(self, epsilon, lengths):
         """Rows include the left and right leads. Lengths exclude the leads."""
@@ -112,3 +102,19 @@ class Planar:
             diag = np.sum((e @ (ff * same + fb * opp)) * e, axis=1)
             grad[j] = (1j * self.k * t.conj() * diag).real
         return float(abs(t) ** 2), grad
+
+
+def _outgoing(operator, k, clad, trace_space):
+    values, e = eig(operator)
+    beta = np.sqrt(values)
+    if np.min(abs(beta)) < 1e-6 * k:
+        raise ValueError("Channel near cutoff")
+    guided = (beta.real > k * clad) & (abs(beta.imag) < 0.001)
+    beta[(beta.imag < 0) & ~guided] *= -1
+    order = np.lexsort((-beta.real, ~guided))
+    e, beta = e[:, order], beta[order]
+    norm = np.sqrt(np.sum(e * e, axis=0) * beta / k)
+    if np.min(abs(norm)) < 1e-7:
+        raise ValueError("Defective complex-stretched mode basis")
+    e = e / norm
+    return _Basis(beta, e, e * (beta / k), int(guided.sum()), trace_space)

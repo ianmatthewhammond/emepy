@@ -2,11 +2,18 @@
 
 from importlib import import_module
 
-__version__ = "1.3.0.dev4"
+__version__ = "1.3.0.dev5"
 __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
+    "blueprint": "Blueprint",
+    "element": "ElementTE Experiment Mesh",
+    "experiment": "Evaluator Fundamental",
+    "autodesign": "Campaign Limits",
+    "search": "Search",
+    "targets": "ModeTarget",
+    "fabrication": "TileRules",
     "vector": "Vector Rectangle PixelSection",
     "graph": "Graph Operation",
     "design": "Taper",
