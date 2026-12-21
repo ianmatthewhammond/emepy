@@ -27,6 +27,7 @@ EMEPy needs Python 3.11 or newer. Optional features have their own extras:
 | Extra | Adds |
 | --- | --- |
 | `emepy[ann]` | Neural network mode solver (PyTorch, scikit-learn) |
+| `emepy[layout]` | gdsfactory components |
 | `emepy[mpi]` | Parallel mode solving |
 | `emepy[tidy3d]` | Tidy3D mode solver |
 | `emepy[test]` | Test suite |

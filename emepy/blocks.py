@@ -198,6 +198,36 @@ def _result_power(result, *, source="left@0", out="right@0"):
     return result.power(out, source)
 
 
+# Layouts. gdsfactory is imported only when a component is requested.
+
+def _check_layout(value):
+    from .layout import Layout
+
+    _instance(Layout)(value)
+
+
+def _component(wavelength, *, component, settings=None, indices=None, modes=1):
+    import gdsfactory as gf
+    from .layout import from_component
+
+    if component not in gf.get_active_pdk().cells:
+        raise ValueError(f"The active PDK has no component named {component!r}")
+    drawn = gf.get_component(component, settings=settings or {})
+    return from_component(drawn, wavelength=wavelength, indices=indices, modes=modes)
+
+
+def _slice(layout, *, slice_length=0.5):
+    return layout.device(slice_length)
+
+
+def _solve_layout(layout, *, method="vector", tolerance=0.01, slice_length=0.5, num_modes=1):
+    options = {} if method == "vector" else dict(num_modes=num_modes)
+    return layout.solve(method, tolerance=tolerance, slice_length=slice_length, **options)
+
+
+register_kind("layout", "A gdsfactory component read with its layer stack", _check_layout)
+
+
 # Modes
 
 def _strip_modes(width, *, order=(10, 8), box=(2.6, 2.2), wavelength=1.55, height=0.22, core=None, clad=None):
@@ -324,6 +354,18 @@ for _name, _op in {
                         "tolerance": "Target change in port powers",
                         "excitation": "all, or te0 for modes that TE0 can couple to. vector only",
                         "num_modes": "Modes per section. modes only"}),
+    "component": Operation(("wavelength",), "layout", _component,
+                           "Read a component of the active gdsfactory PDK. Its ports must face west or east.",
+                           {"component": "Name in the PDK, such as mmi1x2", "settings": "Component parameters",
+                            "indices": "Index of each material name. Default from the PDK",
+                            "modes": "Modes reported for each port"}),
+    "slice": Operation(("layout",), "device", _slice, "Cut a layout into uniform sections.",
+                       {"slice_length": "Longest slice in µm"}),
+    "solve_layout": Operation(("layout",), "result", _solve_layout,
+                              "Solve a layout, refining both the solver and the slices.",
+                              {"method": "vector refines itself. modes is faster and approximate",
+                               "tolerance": "Target change in port powers", "slice_length": "First slice length in µm",
+                               "num_modes": "Modes per section. modes only"}),
     "result_power": Operation(("result",), "power", _result_power, "Power between two ports of a solved device.",
                               {"source": "Incident port", "out": "Outgoing port"}),
     "result_network": Operation(("result",), "network", _result_network,

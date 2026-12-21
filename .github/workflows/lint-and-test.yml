@@ -50,3 +50,14 @@ jobs:
       - run: pip install '.[ann]'
       - run: python -c "import emepy.ann"
         working-directory: /tmp
+
+  layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # gplugins shares this environment in practice, so check that both install.
+      - run: pip install '.[layout,test]' 'gplugins[sax]>=2.1'
+      - run: pytest -o addopts= -m layout --durations=5

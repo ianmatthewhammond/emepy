@@ -26,6 +26,7 @@ Documentation = "https://emepy.readthedocs.io"
 
 [project.optional-dependencies]
 ann = ["torch", "scikit-learn"]
+layout = ["gdsfactory>=9.29.1,<10"]
 mpi = ["mpi4py"]
 tidy3d = ["tidy3d"]
 test = ["pytest>=8"]

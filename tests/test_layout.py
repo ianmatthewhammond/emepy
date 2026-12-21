@@ -1,0 +1,106 @@
+"""Real gdsfactory components. Run with pytest -m layout and the layout extra."""
+
+import json
+
+import numpy as np
+import pytest
+
+from emepy import Device, Graph
+from emepy.layout import from_component, sdict
+
+pytestmark = pytest.mark.layout
+gf = pytest.importorskip("gdsfactory")
+INDICES = {"si": 3.4757, "sio2": 1.444}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def pdk():
+    gf.gpdk.get_generic_pdk().activate()
+
+
+def vertical():
+    """The generic stack with vertical walls, which is symmetric and faster."""
+    stack = gf.pdk.get_layer_stack().model_copy(deep=True)
+    stack.layers["core"].sidewall_angle = 0
+    return stack
+
+
+def test_sections_follow_the_drawing():
+    layout = from_component(gf.components.taper(length=4, width1=.5, width2=1), vertical(), indices=INDICES)
+    device = layout.device(1.0)
+    assert device.lengths == (1.0,) * 4 and [p.name for p in device.ports] == ["o1", "o2"]
+    widths = [b.x[1] - b.x[0] for s in device.sections for b in s.blocks]
+    np.testing.assert_allclose(widths, [.5, .5625, .6875, .8125, .9375, 1.], atol=2e-3)
+    assert Device(**json.loads(json.dumps(device.data()))) == device
+    straight = from_component(gf.components.straight(length=30), vertical(), indices=INDICES)
+    assert len(straight.device(.5).lengths) == 1
+
+
+def test_sidewalls_and_partial_etch():
+    layout = from_component(gf.components.taper_strip_to_ridge(), indices=INDICES)
+    blocks = layout.section(5.0).blocks
+    slab = [b for b in blocks if b.y == (0.0, .09)]
+    core = [b for b in blocks if b.y != (0.0, .09)]
+    assert len(slab) == 1 and slab[0].x[1] - slab[0].x[0] > .5
+    assert len(core) == 3
+    # 10 degree walls, half the drawn width at half height.
+    widths = [b.x[1] - b.x[0] for b in sorted(core, key=lambda b: b.y)]
+    np.testing.assert_allclose(np.diff(widths), -2 * np.tan(np.radians(10)) * .22 / 3, atol=1e-5)
+    assert widths[1] == pytest.approx(.5, abs=2e-3)
+
+
+def test_coupler_matches_supermode_theory():
+    length = 10.0
+    layout = from_component(gf.components.coupler_straight(length=length, gap=.27), vertical(), indices=INDICES)
+    result = layout.solve(tolerance=.02)
+    assert result.converged and set(result.ports) == {"o1@0", "o2@0", "o3@0", "o4@0"}
+    whole = Device(layout.device().sections[:1] * 2, []).solve(excitation="te0", tolerance=.02)
+    even, odd = whole.neff[:2]
+    crossed = np.sin(np.pi * (even - odd) * length / 1.55) ** 2
+    assert result.power("o3@0", "o1@0") + result.power("o4@0", "o1@0") == pytest.approx(1, abs=.01)
+    powers = sorted([result.power("o3@0", "o1@0"), result.power("o4@0", "o1@0")])
+    np.testing.assert_allclose(powers, sorted([crossed, 1 - crossed]), atol=.05)
+
+
+def test_slices_and_sax_names():
+    layout = from_component(gf.components.taper(length=2, width1=.5, width2=.8), vertical(), indices=INDICES)
+    result = layout.solve(tolerance=.01, slice_length=1.0)
+    assert result.converged and .98 < result.power("o2@0", "o1@0") < 1.002
+    assert any(h.get("slice_length") == .5 for h in result.history)
+    s = sdict([result, result])
+    assert set(s) == {(a, b) for a in ("o1", "o2") for b in ("o1", "o2")} and s["o1", "o2"].shape == (2,)
+    assert abs(s["o1", "o2"][0]) ** 2 == pytest.approx(result.power("o2@0", "o1@0"))
+    assert set(sdict(result, multimode=True)) == {(a, b) for a in result.ports for b in result.ports}
+
+
+@pytest.mark.parametrize("name, message", [
+    ("bend_euler", "do not face west or east"),
+    ("crossing", "do not face west or east"),
+    ("grating_coupler_elliptical", "one facing"),
+])
+def test_unsupported_components_explain_why(name, message):
+    with pytest.raises(ValueError, match=message):
+        from_component(getattr(gf.components, name)(), indices=INDICES)
+
+
+def test_lossy_or_unknown_materials():
+    straight = gf.components.straight(length=2)
+    with pytest.raises(ValueError, match="lossless"):
+        from_component(straight, indices={"si": 3.4 + .1j, "sio2": 1.44})
+    heater = gf.components.straight_heater_metal(length=30)
+    with pytest.warns(UserWarning, match="Left out"):
+        assert [v.name for v in from_component(heater, indices=INDICES).levels] == ["core"]
+
+
+def test_component_from_a_recipe():
+    g = Graph({"wl": "wavelength"})
+    g.add("drawn", "component", "wl", component="coupler_straight", settings=dict(length=3, gap=.3), indices=INDICES)
+    g.add("solved", "solve_layout", "drawn", method="modes", num_modes=2, tolerance=.05)
+    g.add("through", "result_power", "solved", source="o1@0", out="o4@0")
+    g.add("sections", "slice", "drawn")
+    out = Graph.from_json(g.output("through", "solved", "sections").to_json()).run(wl=1.55)
+    assert out["through"] > .8 and len(out["sections"].ports) == 4
+    bad = Graph({"wl": "wavelength"})
+    bad.output(bad.add("x", "component", "wl", component="warp_drive"))
+    with pytest.raises(ValueError, match="warp_drive"):
+        bad.run(wl=1.55)

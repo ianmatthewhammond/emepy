@@ -37,6 +37,7 @@ catalog(produces="modes")  # every mode solver with a complete basis
 | Level | Blocks | Use it to |
 |---|---|---|
 | Device | `strip`, `segment`, `taper`, `join`, `mirror`, `solve` | Get an answer that checks its own convergence |
+| Layout | `component`, `slice`, `solve_layout` | Start from a gdsfactory component by name |
 | Modes | `strip_modes`, `vector_modes`, `fd_modes`, `interface`, `guided_interface`, `propagate`, `star`, `repeat` | Build a custom solver. You are responsible for convergence |
 | Circuit | `result_network`, `star`, `repeat`, `ports` | Reuse solved devices as elements |
 | Study | `sweep`, `gradient`, `loop` | Run another graph many times |

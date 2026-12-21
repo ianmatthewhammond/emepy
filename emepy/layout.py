@@ -1,0 +1,286 @@
+"""Turn a gdsfactory component into an EMEPy device.
+
+The layout x axis becomes the propagation direction, layout y becomes the
+transverse x axis, and the layer stack height becomes y. gdsfactory is only
+imported when a component is read.
+"""
+
+from dataclasses import dataclass, replace
+import warnings
+
+import numpy as np
+
+from .device import Device, Port, Result
+from .sections import Block, CrossSection
+
+
+@dataclass(frozen=True)
+class Level:
+    """A drawn layer extruded to one material. geometry is a shapely shape."""
+
+    name: str
+    geometry: object
+    zmin: float
+    zmax: float
+    index: float
+    order: int
+    sidewall_angle: float = 0.0
+    width_to_z: float = 0.0
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Everything needed to cut a component into cross-sections at any spacing."""
+
+    levels: tuple
+    cladding: tuple  # blocks without lateral limits, drawn first
+    background: float
+    ports: tuple  # (name, side, y, width)
+    span: tuple  # start and end along the layout x axis
+    wavelength: float
+    sidewall_steps: int = 3
+    modes: int = 1
+
+    def section(self, x, *, only=None):
+        """Cross-section at x, or the waveguide around one lateral position."""
+        import shapely
+
+        blocks = list(self.cladding)
+        ymin, ymax = -1e6, 1e6
+        line = shapely.LineString([(x, ymin), (x, ymax)])
+        for level in sorted(self.levels, key=lambda v: -v.order):
+            cut = level.geometry.intersection(line)
+            spans = [
+                tuple(sorted((part.bounds[1], part.bounds[3])))
+                for part in getattr(cut, "geoms", [cut])
+                if not part.is_empty and part.length > 1e-6
+            ]
+            for lo, hi in sorted(spans):
+                if only is not None and not lo - 1e-3 <= only <= hi + 1e-3:
+                    continue
+                blocks.extend(self._extrude(level, round(lo, 6), round(hi, 6)))
+        return CrossSection(tuple(blocks), self.background)
+
+    def _extrude(self, level, lo, hi):
+        tilt = np.tan(np.radians(level.sidewall_angle))
+        steps = self.sidewall_steps if tilt else 1
+        edges = np.linspace(level.zmin, level.zmax, steps + 1)
+        reference = level.zmin + level.width_to_z * (level.zmax - level.zmin)
+        for z0, z1 in zip(edges, edges[1:]):
+            inset = tilt * ((z0 + z1) / 2 - reference)
+            if hi - lo > 2 * inset + 1e-6:
+                yield Block((lo + inset, hi - inset), (float(z0), float(z1)), level.index)
+
+    def _cuts(self):
+        """Positions where the outline jumps, which must fall between slices."""
+        jumps = set()
+        for level in self.levels:
+            for polygon in getattr(level.geometry, "geoms", [level.geometry]):
+                for ring in (polygon.exterior, *polygon.interiors):
+                    p = np.asarray(ring.coords)
+                    flat = (abs(np.diff(p[:, 0])) < 1e-6) & (abs(np.diff(p[:, 1])) > 1e-3)
+                    jumps.update(np.round(p[:-1][flat, 0], 6).tolist())
+        start, end = self.span
+        return [start, *sorted(v for v in jumps if start + 1e-6 < v < end - 1e-6), end]
+
+    def device(self, slice_length=0.5):
+        """Cut into uniform sections no longer than slice_length."""
+        if not slice_length > 0:
+            raise ValueError("slice_length must be positive")
+        sections, lengths = [], []
+        cuts = self._cuts()
+        for a, b in zip(cuts, cuts[1:]):
+            count = int(np.ceil((b - a) / slice_length - 1e-9))
+            for i in range(count):
+                section = self.section(a + (b - a) * (i + 0.5) / count)
+                if sections and sections[-1] == section:
+                    lengths[-1] += (b - a) / count
+                else:
+                    sections.append(section)
+                    lengths.append((b - a) / count)
+        start, end = self.span
+        nudge = 1e-4
+        leads = [self.section(start + nudge), self.section(end - nudge)]
+        ports = [
+            Port(name, side, self.section(start + nudge if side == "left" else end - nudge, only=y), self.modes)
+            for name, side, y, _ in self.ports
+        ]
+        return Device([leads[0], *sections, leads[1]], lengths, self.wavelength, ports)
+
+    def solve(self, method="vector", *, tolerance=0.01, slice_length=0.5, min_slice=0.05, excitation="te0",
+              **options):
+        """Solve, then halve the slices until the port powers settle as well."""
+        if method == "vector":
+            options["excitation"] = excitation
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            result = self.device(slice_length).solve(method, tolerance=tolerance, **options)
+            result.history[-1]["slice_length"] = slice_length
+            if method == "vector":
+                last = [h for h in result.history if "size" in h][-1]
+                options.update(densities=(last["density"],), margin=last["margin"])
+            else:
+                options.update(spacing=0.7 * options.get("spacing", 0.03), refine=False)
+            base, settled = result.uncertainty, False
+            coarse = self.device(slice_length)
+            while not settled and slice_length / 2 >= min_slice * (1 - 1e-9):
+                slice_length /= 2
+                fine = self.device(slice_length)
+                if fine == coarse:
+                    settled = True
+                    break
+                finer = fine.solve(method, tolerance=tolerance, **options)
+                change = float(np.max(abs(abs(finer.s) ** 2 - abs(result.s) ** 2)))
+                note = dict(finer.history[-1], slice_length=slice_length, change=change)
+                result = replace(finer, history=result.history + [note], uncertainty=max(base, change))
+                coarse, settled = fine, change <= tolerance
+        if not result.converged:
+            warnings.warn(
+                f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
+                f"{tolerance:.2g}. See Result.history.",
+                RuntimeWarning, stacklevel=2,
+            )
+        return result
+
+
+def _index(material, wavelength, indices):
+    """Index at one wavelength, from the caller first and then the active PDK."""
+    source = (indices or {}).get(material)
+    if source is None:
+        import gdsfactory as gf
+
+        known = getattr(gf.get_active_pdk(), "materials_index", None) or {}
+        source = known.get(material)
+        if source is None:
+            raise ValueError(f"No refractive index for {material!r}. Pass indices={{{material!r}: value}}, or leave the layer out with ignore")
+    value = complex(np.squeeze(source(wavelength) if callable(source) else source))
+    if abs(value.imag) > 1e-6 * abs(value.real) or value.real <= 0:
+        raise ValueError(f"{material!r} has index {value:.4g} at {wavelength} µm. Only lossless materials are supported")
+    return value.real
+
+
+def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None, ports=None, modes=1,
+                   sidewall_steps=3, ignore=(), clearance=0.8):
+    """Read a component whose optical ports face west and east.
+
+    indices maps material names to an index or a function of wavelength, and
+    overrides the active PDK. Drawn layers farther than clearance above or
+    below the waveguide layers are left out, along with the names in ignore.
+    modes is the number of modes reported for each port.
+    """
+    from gdsfactory.pdk import get_layer_stack, get_layer_tuple
+
+    stack = get_layer_stack() if layer_stack is None else layer_stack
+    optical = [p for p in component.ports if p.port_type == "optical" and (ports is None or p.name in ports)]
+    turned = [p.name for p in optical if round(p.orientation) % 360 not in (0, 180)]
+    if turned:
+        raise ValueError(f"Ports {turned} do not face west or east. EME needs one propagation axis, without bends")
+    sides = {side: [p for p in optical if round(p.orientation) % 360 == angle] for side, angle in
+             (("left", 180), ("right", 0))}
+    if not all(sides.values()):
+        raise ValueError("Need at least one optical port facing west and one facing east")
+    span = []
+    for side, group in sides.items():
+        x = [p.center[0] for p in group]
+        if max(x) - min(x) > 1e-3:
+            raise ValueError(f"The {side} ports are not at the same x position")
+        span.append(float(x[0]))
+    if span[1] <= span[0]:
+        raise ValueError("The west-facing ports must be left of the east-facing ports")
+
+    everywhere = _wafer_layers()
+    levels, claddings, skipped = [], [], []
+    for name, level in stack.layers.items():
+        if name in ignore:
+            continue
+        key = get_layer_tuple(_layer(level))
+        zmin, zmax = sorted((level.zmin, level.zmin + level.thickness))
+        if key in everywhere:
+            claddings.append((name, zmin, zmax, level.material))
+            continue
+        # Evaluate the layer expression of this level alone. Several levels can
+        # share one output layer, so merged output polygons would mix them.
+        geometry = _polygons(level.layer.get_shapes(component), component.kcl.dbu)
+        if geometry.is_empty or zmax <= zmin:
+            continue
+        if level.bias or level.z_to_bias:
+            raise ValueError(f"Layer {name} has a bias, which is not supported")
+        levels.append((name, geometry, zmin, zmax, level))
+    if not levels:
+        raise ValueError("The component has no polygons on the layers of this stack")
+
+    port_keys = {(p.layer_info.layer, p.layer_info.datatype) for p in optical}
+    guiding = [v for v in levels if get_layer_tuple(_layer(v[4])) in port_keys] or levels[:1]
+    bottom, top = min(v[2] for v in guiding), max(v[3] for v in guiding)
+    kept = []
+    for name, geometry, zmin, zmax, level in levels:
+        if zmin > top + clearance or zmax < bottom - clearance:
+            skipped.append(name)
+            continue
+        kept.append(Level(name, geometry, zmin, zmax, _index(level.material, wavelength, indices),
+                          level.mesh_order, level.sidewall_angle, level.width_to_z))
+
+    # The claddings that touch the guiding layers fill everything else.
+    middle = (bottom + top) / 2
+    around = {}
+    for name, zmin, zmax, material in claddings:
+        for side, z in (("below", bottom - 1e-3), ("beside", middle), ("above", top + 1e-3)):
+            if zmin <= z <= zmax:
+                around[side] = _index(material, wavelength, indices)
+    if "beside" not in around or "below" not in around:
+        raise ValueError("The stack needs wafer-wide layers below and around the waveguide")
+    background = max(around.values())
+    blocks = []
+    if around["below"] != background:
+        blocks.append(Block((None, None), (None, bottom), around["below"]))
+    if around["beside"] != background:
+        blocks.append(Block((None, None), (bottom, None), around["beside"]))
+
+    found = tuple((p.name, side, float(p.center[1]), float(p.width)) for side in ("left", "right") for p in sides[side])
+    layout = Layout(tuple(kept), tuple(blocks), background, found, tuple(span), wavelength, sidewall_steps, modes)
+    if skipped:
+        warnings.warn(f"Left out layers far from the waveguide: {skipped}", stacklevel=2)
+    return layout
+
+
+def _polygons(region, dbu):
+    """Merged shapes of a KLayout region in µm, with holes."""
+    import shapely
+
+    shapes = []
+    for polygon in region.each_merged():
+        hull = [(p.x * dbu, p.y * dbu) for p in polygon.each_point_hull()]
+        holes = [[(p.x * dbu, p.y * dbu) for p in polygon.each_point_hole(i)] for i in range(polygon.holes())]
+        shapes.append(shapely.Polygon(hull, holes))
+    return shapely.union_all(shapes)
+
+
+def _layer(level):
+    logical = level.derived_layer or level.layer
+    return getattr(logical, "layer", logical)
+
+
+def _wafer_layers():
+    import gdsfactory as gf
+
+    try:
+        return {tuple(gf.get_layer_tuple("WAFER"))}
+    except Exception:
+        return set()
+
+
+def sdict(results, *, multimode=False):
+    """Combine results at several wavelengths into a SAX dictionary.
+
+    Keys are (input, output). With one mode per port the names have no suffix,
+    unless multimode=True.
+    """
+    results = [results] if isinstance(results, Result) else list(results)
+    ports = results[0].ports
+    if any(r.ports != ports for r in results):
+        raise ValueError("All results need the same ports")
+    single = all(p.endswith("@0") for p in ports)
+    names = [p if multimode or not single else p.removesuffix("@0") for p in ports]
+    s = np.stack([r.s for r in results])
+    s = s[0] if len(results) == 1 else np.moveaxis(s, 0, -1)
+    return {(a, b): s[j, i] for i, a in enumerate(names) for j, b in enumerate(names)}
