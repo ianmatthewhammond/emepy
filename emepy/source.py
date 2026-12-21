@@ -1,8 +1,8 @@
 class Source(object):
     """This class defines mode sources that can be created for monitors"""
 
-    def __init__(self, z: float = None, mode_coeffs: list = [], k=1) -> None:
-        """Constructor for Source. Note: if the modes corresponding to the coefficients defined are not found in the system, the coefficients will be reduced to 0. For now, the wavelength will always be the same as defined in EME.
+    def __init__(self, z: float = None, mode_coeffs: list = None, k=1) -> None:
+        """Define an additive modal source. Coefficients must fit the local basis.
 
         Parameters
         ----------
@@ -11,11 +11,11 @@ class Source(object):
         mode_coeffs : list[int]
             if z is non-empty, this list represents the modes used for each source. (default: [])
         k : int
-            if positive (>0), will propagate in the positive direction
+            Positive launches toward +z, zero or negative toward −z.
         """
 
         self.z = z
-        self.mode_coeffs = mode_coeffs
+        self.mode_coeffs = [] if mode_coeffs is None else list(mode_coeffs)
         self.k = k > 0
 
     def get_label(self) -> str:

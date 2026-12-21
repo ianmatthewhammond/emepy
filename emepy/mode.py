@@ -1,6 +1,5 @@
 import numpy as np
 from scipy.integrate import trapezoid
-from matplotlib import pyplot as plt
 import pickle
 import random
 from copy import deepcopy
@@ -34,6 +33,14 @@ class EigenMode(object):
     def save(self, path=("./ModeObject_" + str(random.random()) + ".pk")):
         """Serializes the mode into a pickle file"""
         pickle.dump(self, open(path, "wb+"))
+
+    @property
+    def E(self):
+        return np.sqrt(sum(np.abs(c)**2 for c in self.get_E()))
+
+    @property
+    def H(self):
+        return np.sqrt(sum(np.abs(c)**2 for c in self.get_H()))
 
     def get_fields(self):
         """Returns an array [self.Hx, self.Hy, self.Hz, self.Ex, self.Ey, self.Ez]."""
@@ -112,7 +119,7 @@ class EigenMode(object):
     def __isub__(self, other):
         return self.change_fields(self, other, lambda a, b: a - b)
 
-    def inner_product(self, mode2) -> float:
+    def inner_product(self, mode2) -> complex:
         """Takes the inner product between self and the provided Mode
 
         Parameters
@@ -126,7 +133,10 @@ class EigenMode(object):
             the inner product between the modes
         """
 
-        # return self.overlap(mode2)
+        if not np.array_equal(self.x, mode2.x) or not np.array_equal(
+            getattr(self, "y", None), getattr(mode2, "y", None)
+        ):
+            raise ValueError("Modes require the same transverse grid")
         return self._inner_product(self, mode2)
 
     def check_spurious(
@@ -149,9 +159,10 @@ class EigenMode(object):
 
     def normalize(self) -> None:
         """Normalizes the Mode to power 1."""
-        self.zero_phase()
         factor = self.inner_product(self)
-        self /= np.sqrt(factor)
+        if not np.isfinite(factor) or factor.real <= 1e-10 * abs(factor):
+            raise ValueError("Unit normalization requires positive forward real flux")
+        self /= np.sqrt(factor.real)
 
 
 class Mode1D(EigenMode):
@@ -199,19 +210,13 @@ class Mode1D(EigenMode):
         self.x = x
         self.wl = wl
         self.neff = neff
-        self.Hx = Hx if Hx is not None else np.zeros(10)
+        self.Hx = Hx if Hx is not None else np.zeros(len(x))
         self.Hy = Hy if Hy is not None else self.Hx * 0
         self.Hz = Hz if Hz is not None else self.Hx * 0
         self.Ex = Ex if Ex is not None else self.Hx * 0
         self.Ey = Ey if Ey is not None else self.Hx * 0
         self.Ez = Ez if Ez is not None else self.Hx * 0
         self.n = n
-        self.H = np.sqrt(
-            np.abs(self.Hx) ** 2 + np.abs(self.Hy) ** 2 + np.abs(self.Hz) ** 2
-        )
-        self.E = np.sqrt(
-            np.abs(self.Ex) ** 2 + np.abs(self.Ey) ** 2 + np.abs(self.Ez) ** 2
-        )
 
     def plot(self, operation: str = "Real", normalize: bool = True) -> None:
         """Plots the fields in the mode using pyplot. Should call plt.figure() before and plt.show() or plt.savefig() after
@@ -223,6 +228,7 @@ class Mode1D(EigenMode):
         normalize : bool
             if true, will normalize biggest field to 1
         """
+        from matplotlib import pyplot as plt
 
         temp = (
             self
@@ -291,9 +297,9 @@ class Mode1D(EigenMode):
         mask = 1 if mask is None else mask
 
         Ex = mode1.Ex * mask
-        Hy = np.conj(mode2.Hy) * mask
+        Hy = np.conj(mode2.Hy)
         Ey = mode1.Ey * mask
-        Hx = np.conj(mode2.Hx) * mask
+        Hx = np.conj(mode2.Hx)
 
         cross = Ex * Hy - Ey * Hx
 
@@ -327,18 +333,16 @@ class Mode1D(EigenMode):
         return ratio
 
     def zero_phase(self) -> None:
-        """Changes the phase such that the z components are all imaginary and the xy components are all real."""
+        """Choose the largest transverse magnetic sample to be real and positive."""
 
-        index = int(self.Hy.shape[0] / 2)
-        phase = np.angle(np.array(self.Hy))[index]
-        self *= np.exp(-1j * phase)
-        if (np.sum(np.real(self.Hy))) < 0:
-            self *= -1
+        field = max((self.Hy, self.Hx), key=lambda f: np.max(np.abs(f)))
+        self *= np.exp(-1j * np.angle(field.flat[np.argmax(np.abs(field))]))
 
     def plot_material(
         self, operation: Callable[["np.ndarray"], "np.ndarray"] = np.real
     ) -> None:
         """Plots the index of refraction profile"""
+        from matplotlib import pyplot as plt
         plt.plot(self.x, operation(self.n))
         plt.title("Index of Refraction")
         plt.xlabel("x (µm)")
@@ -394,19 +398,13 @@ class Mode(EigenMode):
         self.y = y
         self.wl = wl
         self.neff = neff
-        self.Hx = Hx if Hx is not None else np.zeros((10, 10))
+        self.Hx = Hx if Hx is not None else np.zeros((len(x), len(y)))
         self.Hy = Hy if Hy is not None else self.Hx * 0
         self.Hz = Hz if Hz is not None else self.Hx * 0
         self.Ex = Ex if Ex is not None else self.Hx * 0
         self.Ey = Ey if Ey is not None else self.Hx * 0
         self.Ez = Ez if Ez is not None else self.Hx * 0
         self.n = n
-        self.H = np.sqrt(
-            np.abs(self.Hx) ** 2 + np.abs(self.Hy) ** 2 + np.abs(self.Hz) ** 2
-        )
-        self.E = np.sqrt(
-            np.abs(self.Ex) ** 2 + np.abs(self.Ey) ** 2 + np.abs(self.Ez) ** 2
-        )
 
     def plot(
         self, operation: str = "Real", colorbar: bool = True, normalize: bool = True
@@ -422,6 +420,7 @@ class Mode(EigenMode):
         normalize : bool
             if true, will normalize biggest field to 1
         """
+        from matplotlib import pyplot as plt
 
         temp = (
             self
@@ -508,13 +507,13 @@ class Mode(EigenMode):
         mask = 1 if mask is None else mask
 
         Ex = mode1.Ex * mask
-        Hy = np.conj(mode2.Hy) * mask
+        Hy = np.conj(mode2.Hy)
         Ey = mode1.Ey * mask
-        Hx = np.conj(mode2.Hx) * mask
+        Hx = np.conj(mode2.Hx)
 
         cross = Ex * Hy - Ey * Hx
 
-        return trapezoid(trapezoid(cross, np.real(mode1.x)), np.real(mode1.y))
+        return mode1.integrate(cross)
 
     def get_confined_power(self, num_pixels: int = None) -> float:
         """Takes in a mode and returns the percentage of power confined in the core
@@ -547,16 +546,14 @@ class Mode(EigenMode):
         return ratio
 
     def zero_phase(self) -> None:
-        """Changes the phase such that the z components are all imaginary and the xy components are all real."""
+        """Choose the largest transverse magnetic sample to be real and positive."""
 
-        index = int(self.Hy.shape[0] / 2)
-        phase = np.angle(np.array(self.Hy))[index][index]
-        self *= np.exp(-1j * phase)
-        if (np.sum(np.real(self.Hy))) < 0:
-            self *= -1
+        field = max((self.Hy, self.Hx), key=lambda f: np.max(np.abs(f)))
+        self *= np.exp(-1j * np.angle(field.flat[np.argmax(np.abs(field))]))
 
     def plot_material(self) -> None:
         """Plots the index of refraction profile"""
+        from matplotlib import pyplot as plt
 
         plt.figure()
         plt.imshow(
@@ -577,8 +574,9 @@ class Mode(EigenMode):
 
     def plot_power(self) -> None:
         """Plots the power profile"""
+        from matplotlib import pyplot as plt
 
-        Pz = self.Ex * self.Hy - self.Ey * self.Hx
+        Pz = self.Ex * self.Hy.conj() - self.Ey * self.Hx.conj()
         plt.figure()
         plt.imshow(
             np.real(np.rot90(Pz)),
@@ -597,7 +595,7 @@ class Mode(EigenMode):
         plt.ylabel("y (µm)")
 
     def integrate(self, field):
-        return trapezoid(trapezoid(field, np.real(self.x)), np.real(self.y))
+        return trapezoid(trapezoid(field, np.real(self.y), axis=1), np.real(self.x), axis=0)
 
     def TE_polarization_fraction(self):
         """Returns the fraction of power in the TE polarization"""

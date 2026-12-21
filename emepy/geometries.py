@@ -281,18 +281,12 @@ class DynamicRect2D(DynamicPolygon):
         )
         design = [i for j in design for i in j]
 
-        # Fix params
-        self.params.x = (
-            0.5 * (self.params.x[1:] + self.params.x[:-1])
-            if self.params.x is not None
-            else self.params.x
-        )
-        self.params.y = (
-            0.5 * (self.params.y[1:] + self.params.y[:-1])
-            if self.params.y is not None
-            else self.params.y
-        )
-        self.params.mesh -= 1
+        # Keep the lead node grid. The polygon is sampled on the cells.
+        from .materials import Si, SiO2
+        if self.params.core_index is None:
+            self.params.core_index = Si(params.wavelength)
+        if self.params.cladding_index is None:
+            self.params.cladding_index = SiO2(params.wavelength)
 
         # Set design
         self.set_design(design)
@@ -357,13 +351,12 @@ class DynamicRect2D(DynamicPolygon):
 
         # Get n
         n = self.get_n(self.grid_x, None, self.grid_z)
-        from matplotlib import pyplot as plt
 
         # Iterate through n and create layers
         self.layers = []
         diff_z = np.diff(self.grid_z)
         for i, dz in enumerate(diff_z):
-            mode_solver = self.params.get_solver_index(0.22, self.num_modes, n[:, i])
+            mode_solver = self.params.get_solver_index(self.thickness, self.num_modes, n[:, i])
             layer = Layer(mode_solver, self.num_modes, self.params.wavelength, dz)
             self.layers.append(layer)
 

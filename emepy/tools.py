@@ -1,6 +1,5 @@
 import numpy as np
 import os
-import EMpy
 import collections
 from emepy.materials import *
 from typing import Callable
@@ -59,14 +58,19 @@ def rectangle_to_n(
     center: tuple, width: float, thickness: float, x: list, y: list, subpixel=True, core_index=3.4, cladding_index=1.4
 ) -> "np.ndarray":
 
-    xc, yc = center
-    vertices = [
-        (xc - width / 2, yc - thickness / 2),
-        (xc - width / 2, yc + thickness / 2),
-        (xc + width / 2, yc + thickness / 2),
-        (xc + width / 2, yc - thickness / 2),
-    ]
-    return vertices_to_n(vertices, x, y, subpixel, core_index, cladding_index)
+    def coverage(edges, origin, size):
+        edges = np.asarray(edges)
+        step = np.diff(edges)
+        if size < 0 or np.any(step <= 0):
+            raise ValueError("Need increasing cell edges and nonnegative size")
+        lo = np.maximum(edges[:-1], origin - size/2)
+        hi = np.minimum(edges[1:], origin + size/2)
+        return np.maximum(0, hi - lo) / step
+
+    area = np.outer(coverage(x, center[0], width), coverage(y, center[1], thickness))
+    if not subpixel:
+        return np.where(area > 0, core_index, cladding_index)
+    return area * core_index + (1 - area) * cladding_index
 
 
 def circle_to_n(
@@ -78,28 +82,14 @@ def circle_to_n(
 
 def interp2d(x, y, xx, yy, f, sci=False):
 
-    def interp2d_partial(x, xp, fp):
-        j = np.searchsorted(xp, x)
-        j = np.clip(j, 0, len(xp) - 2)
-        alpha = (x - xp[j]) / (xp[j + 1] - xp[j])
-        alpha = np.repeat(alpha[:, np.newaxis], fp.shape[1], axis=1)
-        return np.clip((fp[j, :] * alpha + fp[j+1, :] * (1 - alpha)), np.min(fp), np.max(fp))
+    """Bilinear interpolation of f[ix, iy], extending edge values outside the grid."""
+    from scipy.interpolate import RegularGridInterpolator
 
-    def on_real(x, y, xx, yy, f):
+    xx, yy = np.real(xx), np.real(yy)
+    x = np.clip(np.real(x), xx.min(), xx.max())
+    y = np.clip(np.real(y), yy.min(), yy.max())
+    return RegularGridInterpolator((xx, yy), f)((x[:, None], y[None, :]))
 
-        if sci:
-            from scipy.interpolate import griddata
-            xxn, yyn = np.meshgrid(np.real(xx), np.real(yy))
-            points = np.array((xxn.flatten(), yyn.flatten())).T
-            n = f.flatten()
-            xx, yy = np.meshgrid(np.real(x), np.real(y))
-            return griddata(points, n, (xx, yy))
-        else:
-            f1 = interp2d_partial(x, xx, f)
-            f2 = interp2d_partial(y, yy, f1.T)
-            return f2.T
-
-    return on_real(x, y, xx, yy, np.real(f)) + 1j * on_real(x, y, xx, yy, np.imag(f)) if np.iscomplexobj(f) else on_real(x, y, xx, yy, f)
 
 class get_epsfunc(object):
     """Callable class for getting epsilon on a grid"""
@@ -116,6 +106,7 @@ class get_epsfunc(object):
         profile: "np.ndarray" = None,
         nx: int = None,
         ny: int = None,
+        center=(0., 0.),
     ):
         """Returns the epsfunc for given parameters for a rectangular waveguide
 
@@ -151,7 +142,8 @@ class get_epsfunc(object):
         """
         self.width = width
         self.thickness = thickness
-        self.cladding = cladding_width
+        self.cladding_width = cladding_width
+        self.cladding_thickness = cladding_thickness
         self.cladding = cladding_thickness
         self.core_index = core_index
         self.cladding_index = cladding_index
@@ -159,6 +151,7 @@ class get_epsfunc(object):
         self.profile = profile
         self.nx = nx
         self.ny = ny
+        self.center = center
 
         if (width is not None) and (thickness is not None):
             self.epsfunction = self.epsfunc_2D_1
@@ -209,7 +202,7 @@ class get_epsfunc(object):
             )
         else:
             n = np.where(
-                (np.abs(np.real(xx.T)) <= self.width * 0.5) * (np.abs(np.real(yy.T)) <= self.thickness * 0.5),
+                (np.abs(np.real(xx.T) - self.center[0]) <= self.width * 0.5) * (np.abs(np.real(yy.T) - self.center[1]) <= self.thickness * 0.5),
                 self.core_index ** 2 + 0j,
                 self.cladding_index ** 2 + 0j,
             )
@@ -220,9 +213,9 @@ class get_epsfunc(object):
 
         n = self.profile
         xx, yy = np.meshgrid(np.real(x_), np.real(y_))
-        n = np.interp(np.real(x_), np.real(self.nx), n).astype(complex)
+        n = np.interp(np.real(x_), np.real(self.nx), n)
         n = np.repeat(n, len(y_)).reshape((len(n), len(y_)))
-        n = np.where((np.abs(np.real(yy.T)) <= self.thickness * 0.5), n, self.cladding_index + 0j) ** 2
+        n = np.where((np.abs(np.real(yy.T) - self.center[1]) <= self.thickness * 0.5), n, self.cladding_index) ** 2
         return n
 
     # Case 3 : 2D n is defined
@@ -350,8 +343,8 @@ def interp(
 
     if centered:
         # electric fields and intensity are centered
-        x0 = EMpy.utils.centered1d(x0)
-        y0 = EMpy.utils.centered1d(y0)
+        x0 = (x0[:-1] + x0[1:]) / 2
+        y0 = (y0[:-1] + y0[1:]) / 2
 
     f1r = np.zeros((len(x0), len(y)))
     f1i = np.zeros((len(x0), len(y)))
@@ -388,7 +381,7 @@ def interp1d(x: "np.ndarray", x0: "np.ndarray", f: "np.ndarray", centered: bool)
 
     if centered:
         # electric fields and intensity are centered
-        x0 = EMpy.utils.centered1d(x0)
+        x0 = (x0[:-1] + x0[1:]) / 2
 
     f1r = np.interp(x, x0, np.real(f[:]))
     f1i = np.interp(x, x0, np.imag(f[:]))

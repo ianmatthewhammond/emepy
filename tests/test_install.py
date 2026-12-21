@@ -7,7 +7,7 @@ import numpy as np
 
 from emepy import MSEMpy
 
-NEFF = [2.438866575905, 1.785586184221, 1.504772532065]
+NEFF = [2.435751018777, 1.778673860553, 1.506564405085]
 
 
 def test_import_without_optional_packages():
@@ -22,7 +22,7 @@ def test_import_without_optional_packages():
 
 
 def test_strip_effective_indices():
-    """Recorded with ElectroMagneticPythonGpu 0.0.0, the previous mode solver."""
+    """Guards the default grid and subpixel smoothing against silent changes."""
     solver = MSEMpy(1.55, 0.5, 0.22, mesh=80, num_modes=3).solve()
     neff = [np.real(solver.get_mode(i).neff) for i in range(3)]
     np.testing.assert_allclose(neff, NEFF, rtol=1e-8)
