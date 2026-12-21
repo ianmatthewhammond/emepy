@@ -231,6 +231,29 @@ class EME:
             self.build_network()
         return self.network.s_parameters(freqs)
 
+    def network_gradient(self, source=0, target=None):
+        """Return |S[target,source]|² with its derivatives for every layer length."""
+        from .adjoint import network_gradient
+
+        return network_gradient(self, source, target)
+
+    def to_sax(self):
+        """SAX component at one wavelength. Its lengths argument can be differentiated with JAX."""
+        from .autodiff import length_model
+
+        return length_model(self)
+
+    def to_simphony(self):
+        """Simphony component at one wavelength, with ports left0, right0 and so on."""
+        self.s_parameters()
+        return self.network.to_simphony()
+
+    def classical_sim(self):
+        """Create a Simphony ClassicalSim ready for lasers and detectors."""
+        from simphony.classical import ClassicalSim
+
+        return ClassicalSim(ckt=self.to_simphony(), wl=[self.layers[0].wavelength])
+
     def get_sources(self):
         length = self._get_total_length()
         sources = {0: []}

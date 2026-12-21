@@ -89,6 +89,16 @@ _NESTED = {
                      wrt={"help": "Names of the inputs to vary", "required": True},
                      step={"help": "Change in each input, in its own unit", "default": 1e-4}),
     ),
+    "power_gradient": dict(
+        inputs=["..."], output="report",
+        summary=("Power through a device and its exact gradient, from one full-vector solve. The body returns a "
+                 "device. The varied inputs must not change its leads."),
+        options=dict(body={"help": "Graph with one device output", "required": True},
+                     wrt={"help": "Names of the scalar inputs to vary", "required": True},
+                     source={"help": "Incident port", "default": "left@0"},
+                     out={"help": "Outgoing port", "default": "right@0"},
+                     density={"help": "Harmonics per µm. Fixed, so check it with solve first", "default": 6.5}),
+    ),
 }
 
 
@@ -390,6 +400,9 @@ def _nested(node, given, ops):
 
         return Operation(given, "series", sweep)
 
+    if node.op == "power_gradient":
+        return _power_gradient(node, given, program, names)
+
     wrt, step = node.attrs["wrt"], node.attrs.get("step", 1e-4)
     scalar = len(program.outputs) == 1 and _KINDS.get(program.kinds[program.outputs[0]], {}).get("scalar")
     if not scalar or not isinstance(wrt, list) or not wrt or not set(wrt) <= set(names) or not step > 0:
@@ -407,6 +420,32 @@ def _nested(node, given, ops):
         return {key: program.run(center)[key], **slopes}
 
     return Operation(given, "series", gradient)
+
+
+def _power_gradient(node, given, program, names):
+    wrt, settings = node.attrs["wrt"], dict(node.attrs)
+    if len(program.outputs) != 1 or program.kinds[program.outputs[0]] != "device":
+        raise TypeError("power_gradient needs a body with one device output")
+    if not isinstance(wrt, list) or not wrt or any(
+        not _KINDS.get(program.inputs.get(k), {}).get("scalar") for k in wrt
+    ):
+        raise ValueError("wrt lists scalar inputs of the body")
+    _match_inputs(node, given, program.inputs, names)
+    (key,) = program.outputs
+    ports = {k: settings[k] for k in ("source", "out") if k in settings}
+
+    def evaluate(*args):
+        from .gradient import power_gradient
+
+        center = dict(zip(names, args))
+
+        def build(x):
+            return program.run({**center, **dict(zip(wrt, map(float, x)))})[key]
+
+        found = power_gradient(build, [center[k] for k in wrt], density=settings.get("density", 6.5), **ports)
+        return {"power": found.power, **dict(zip(wrt, found.slopes.tolist()))}
+
+    return Operation(given, "report", evaluate)
 
 
 def _match_inputs(node, given, inputs, names):

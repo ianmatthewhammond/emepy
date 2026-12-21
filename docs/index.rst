@@ -11,6 +11,7 @@ Table of Contents
    devices
    graphs
    layout
+   gradients
    numerics
    examples
 

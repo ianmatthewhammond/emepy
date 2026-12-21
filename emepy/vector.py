@@ -433,8 +433,8 @@ class Vector:
         dl = self._pullback(sections, lengths, seed, consume)
         return maps, dl
 
-    def _pullback(self, sections, lengths, seed, consume):
-        sol = self.solve(sections, lengths)
+    def _pullback(self, sections, lengths, seed, consume, sol=None):
+        sol = self.solve(sections, lengths) if sol is None else sol
         seed = np.asarray(seed)
         if seed.shape != sol.s.shape or not np.isfinite(seed).all():
             raise ValueError("Need one finite complex weight for every S entry")
