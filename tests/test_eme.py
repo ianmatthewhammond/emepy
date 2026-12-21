@@ -72,6 +72,7 @@ def bragg_grating(parallel: bool, num_periods: int):
 
     # Propagate
     b_eme.propagate()
+    assert b_eme.propagation_gain <= 1 + 1e-9
     power = np.abs(ModelTools.compute(b_eme.network, {"left0": 1})["right0"]) ** 2
 
     return power
@@ -91,6 +92,7 @@ def taper(parallel: bool):
 
     # Propagate
     t_eme.propagate()
+    assert t_eme.propagation_gain <= 1 + 1e-9
     power = np.abs(ModelTools.compute(t_eme.network, {"left0": 1})["right0"]) ** 2
 
     return power
@@ -107,7 +109,7 @@ class TestEME(unittest.TestCase):
         power = bragg_grating(parallel=parallel, num_periods=1)
 
         # Assert a proper result
-        self.assertTrue(0 <= power < 1.1)
+        self.assertTrue(0 < power <= 1.000001)
 
     # def test_eme_parallel(self):
     #     # Setup
@@ -119,7 +121,7 @@ class TestEME(unittest.TestCase):
     #     power = bragg_grating(parallel=parallel, num_periods=1)
 
     #     # Assert a proper result
-    #     self.assertTrue(0 <= power <= 1.1)
+    #     self.assertTrue(0 < power <= 1.000001)
 
     def test_eme_periodic(self):
         # Setup
@@ -127,12 +129,11 @@ class TestEME(unittest.TestCase):
         if am_master(parallel):
             print("Running EME test many periods not parallel")
 
-        # Get power from simulation. 50 periods take about half an hour with the
-        # current cascade. Raise this once periodic assembly is faster.
-        power = bragg_grating(parallel=parallel, num_periods=10)
+        # Get power from simulation
+        power = bragg_grating(parallel=parallel, num_periods=50)
 
         # Assert a proper result
-        self.assertTrue(0 <= power <= 1.1)
+        self.assertTrue(0 < power <= 1.000001)
 
     # def test_eme_periodic_parallel(self):
     #     # Setup
@@ -144,7 +145,7 @@ class TestEME(unittest.TestCase):
     #     power = bragg_grating(parallel=parallel, num_periods=50)
 
     #     # Assert a proper result
-    #     self.assertTrue(0 <= power <= 1.1)
+    #     self.assertTrue(0 < power <= 1.000001)
 
     def test_eme_many_layers(self):
         # Setup
@@ -156,7 +157,7 @@ class TestEME(unittest.TestCase):
         power = taper(parallel=parallel)
 
         # Assert a proper result
-        self.assertTrue(0 <= power <= 1.1)
+        self.assertTrue(0 < power <= 1.000001)
 
     # def test_eme_many_layers_parallel(self):
     #     # Setup
@@ -168,7 +169,7 @@ class TestEME(unittest.TestCase):
     #     power = taper(parallel=parallel)
 
     #     # Assert a proper result
-    #     self.assertTrue(0 <= power <= 1.1)
+    #     self.assertTrue(0 < power <= 1.000001)
 
 
 if __name__ == "__main__":

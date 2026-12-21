@@ -8,6 +8,7 @@ Table of Contents
    :maxdepth: 2
 
    library
+   numerics
    examples
 
 EMEpy is an open-source eigenmode expansion solver implemented in Python.
