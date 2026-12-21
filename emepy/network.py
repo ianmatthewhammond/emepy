@@ -8,7 +8,7 @@ def through(n):
 
 
 def solve(a, b):
-    if not np.isfinite(a).all() or np.linalg.cond(a) > 1e12:
+    if not np.isfinite(a).all() or np.linalg.cond(a) > 1e12 or np.linalg.norm(a, 2) < 1e-13:
         raise np.linalg.LinAlgError("Ill-conditioned internal connection, check basis and resonances")
     return np.linalg.solve(a, b)
 

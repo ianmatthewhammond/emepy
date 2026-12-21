@@ -49,6 +49,10 @@ class Layer:
         if compute_modes:
             self.mode_solver.solve()
         modes = [self.mode_solver.get_mode(i) for i in range(self.num_modes)]
+        from emepy.fd import MSEMpy
+        if isinstance(self.mode_solver, MSEMpy):
+            for m in modes:
+                m.zero_phase()
         self.activated_layers = {0: [ActivatedLayer(modes, self.wavelength, self.length)]}
         return self.activated_layers
 
@@ -102,252 +106,20 @@ class ModelTools:
         return dict(zip(names, model.s_parameters([freq])[0] @ incident))
 
 
-class InterfaceSingleMode(Model):
-    """The InterfaceSingleMode class represents the interface between two different layers. This class is an approximation to speed up the process and can ONLY be used during single mode EME."""
-
-    def __init__(self, layer1: "Layer", layer2: "Layer", **kwargs) -> None:
-        """InterfaceSingleMode class constructor
-
-        Parameters
-        ----------
-        layer1 : Layer
-            the left Layer object of the interface
-        layer2 : Layer
-            the right Layer object of the interface
-        """
-
-        self.layer1 = layer1
-        self.layer2 = layer2
-        self.num_modes = 1
-        self.left_ports = 1
-        self.right_ports = 1
-        self.num_ports = self.left_ports + self.right_ports
-        self.left_pins = ["left" + str(i) for i in range(self.left_ports)]
-        self.right_pins = ["right" + str(i) for i in range(self.right_ports)]
-
-        # create the pins for the model
-        pins = []
-        for name in self.left_pins:
-            pins.append(Pin(self, name))
-        for name in self.right_pins:
-            pins.append(Pin(self, name))
-        self.pins = pins
-        self.solve()
-
-    def s_parameters(self, freqs: "np.ndarray" = None) -> "np.ndarray":
-        """Returns the scattering matrix.
-
-        Returns
-        -------
-        numpy array
-            the scattering matrix
-        """
-
-        return self.s_params
-
-    def solve(self) -> None:
-        """Solves for the scattering matrix based on transmission and reflection"""
-
-        s = np.zeros((2 * self.num_modes, 2 * self.num_modes), dtype=complex)
-
-        for inp in range(len(self.layer1.modes)):
-            for outp in range(len(self.layer2.modes)):
-
-                left_mode = self.layer1.modes[inp]
-                right_mode = self.layer2.modes[outp]
-
-                r, t = self.get_values(left_mode, right_mode)
-
-                s[outp, inp] = r
-                s[outp + self.num_modes, inp] = t
-
-        for inp in range(len(self.layer2.modes)):
-            for outp in range(len(self.layer1.modes)):
-
-                left_mode = self.layer1.modes[outp]
-                right_mode = self.layer2.modes[inp]
-
-                r, t = self.get_values(right_mode, left_mode)
-
-                s[outp, inp + self.num_modes] = t
-                s[outp + self.num_modes, inp + self.num_modes] = r
-
-        self.s_params = s.reshape((1, 2 * self.num_modes, 2 * self.num_modes))
-
-    def get_values(self, left: object, right: object) -> tuple:
-        """Returns the reflection and transmission coefficient based on the two modes
-
-        Parameters
-        ----------
-        left : object
-            leftside eigenmode
-        right : object
-            rightside eigenmode
-
-        Returns
-        -------
-        r : number
-            reflection coefficient
-        t : number
-            transmission coefficient
-        """
-
-        a = 0.5 * left.inner_product(right) + 0.5 * right.inner_product(left)
-        b = 0.5 * left.inner_product(right) - 0.5 * right.inner_product(left)
-
-        t = (a ** 2 - b ** 2) / a
-        r = 1 - t / (a + b)
-
-        return -r, t
-
-    def clear(self) -> None:
-        """Clears the scattering matrix in the object"""
-
-        self.s_params = None
-
-
 class InterfaceMultiMode(Model):
-    """The InterfaceMultiMode class represents the interface between two different layers."""
+    """A single junction. The two mode counts may differ."""
+    def __init__(self, layer1, layer2, *, method="admittance", **kwargs):
+        from emepy.scattering import junction
 
-    def __init__(self, layer1: "Layer", layer2: "Layer", **kwargs) -> None:
-        """InterfaceMultiMode class constructor
+        if layer1.wavelength != layer2.wavelength:
+            raise ValueError("Junction requires one wavelength")
+        s, self.diagnostics = junction(layer1.modes, layer2.modes, method=method, diagnostics=True, **kwargs)
+        super().__init__(s, len(layer1.modes), layer1.wavelength)
 
-        Parameters
-        ----------
-        layer1 : Layer
-            the left Layer object of the interface
-        layer2 : Layer
-            the right Layer object of the interface
-        """
 
-        self.layer1 = layer1
-        self.layer2 = layer2
-        self.left_ports = layer1.right_ports
-        self.right_ports = layer2.left_ports
-        self.left_pins = ["left" + str(i) for i in range(self.left_ports)]
-        self.right_pins = ["right" + str(i) for i in range(self.right_ports)]
-
-        # create the pins for the model
-        pins = []
-        for name in self.left_pins:
-            pins.append(Pin(self, name))
-        for name in self.right_pins:
-            pins.append(Pin(self, name))
-
-        self.pins = pins
-        self.num_ports = layer1.right_ports + layer2.left_ports
-        self.solve()
-
-    def s_parameters(self, freqs: "np.ndarray" = None) -> "np.ndarray":
-
-        return self.s_params
-
-    def solve(self) -> None:
-        """Solves for the scattering matrix based on transmission and reflection"""
-
-        s = np.zeros((self.num_ports, self.num_ports), dtype=complex)
-
-        # Forward values
-        for p in range(self.left_ports):
-
-            ts = self.get_t(p, self.layer1, self.layer2, self.left_ports)
-            rs = self.get_r(p, ts, self.layer1, self.layer2, self.left_ports)
-
-            for t in range(len(ts)):
-                s[self.left_ports + t][p] = ts[t]
-            for r in range(len(rs)):
-                s[r][p] = rs[r]
-
-        # Reverse values
-        for p in range(self.right_ports):
-
-            ts = self.get_t(p, self.layer2, self.layer1, self.right_ports)
-            rs = self.get_r(p, ts, self.layer2, self.layer1, self.right_ports)
-
-            for t in range(len(ts)):
-                s[t][self.left_ports + p] = ts[t]
-            for r in range(len(rs)):
-                s[self.left_ports + r][self.left_ports + p] = rs[r]
-
-        # Keep s params and clear the layers
-        self.s_params = s.reshape((1, self.num_ports, self.num_ports))
-        self.layer1 = None
-        self.layer2 = None
-
-    def get_t(self, p: int, left: "object", right: "object", curr_ports: int) -> "np.ndarray":
-        """Returns the transmission coefficient based on the two modes
-
-        Parameters
-        ----------
-        p : int
-            port number to look at
-        left : Mode
-            leftside eigenmode
-        right : Mode
-            rightside eigenmode
-        curr_ports : int
-            total number of ports
-
-        Returns
-        -------
-        np.ndarray
-            transmission coefficients
-        """
-
-        # Ax = b
-        A = np.array(
-            [
-                [
-                    right.modes[k].inner_product(left.modes[i]) + left.modes[i].inner_product(right.modes[k])
-                    for k in range(self.num_ports - curr_ports)
-                ]
-                for i in range(curr_ports)
-            ]
-        )
-        b = np.array([0 if i != p else 2 * left.modes[p].inner_product(left.modes[p]) for i in range(curr_ports)])
-        x = np.matmul(np.linalg.pinv(A), b)
-
-        return x
-
-    def get_r(self, p: int, x: "np.ndarray", left: object, right: object, curr_ports: int) -> "np.ndarray":
-        """Returns the transmission coefficient based on the two modes
-
-        Parameters
-        ----------
-        p : int
-            port number to look at
-        x : np.ndarray
-            transmission coefficients
-        left : Mode
-            leftside eigenmode
-        right : Mode
-            rightside eigenmode
-        curr_ports : int
-            total number of ports
-
-        Returns
-        -------
-        r : number
-            reflection coefficient
-        """
-
-        rs = np.array(
-            [
-                np.sum(
-                    [
-                        (right.modes[k].inner_product(left.modes[i]) - left.modes[i].inner_product(right.modes[k]))
-                        * x[k]
-                        for k in range(self.num_ports - curr_ports)
-                    ]
-                )
-                / (2 * left.modes[i].inner_product(left.modes[i]))
-                for i in range(curr_ports)
-            ]
-        )
-
-        return rs
-
-    def clear(self) -> None:
-        """Clears the scattering matrix in the object"""
-
-        self.s_params = None
+class InterfaceSingleMode(InterfaceMultiMode):
+    """Compatibility entry point using exactly the multimode equations."""
+    def __init__(self, layer1, layer2, **kwargs):
+        if len(layer1.modes) != 1 or len(layer2.modes) != 1:
+            raise ValueError("Expected a single mode on each side")
+        super().__init__(layer1, layer2, **kwargs)
