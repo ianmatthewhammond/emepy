@@ -89,9 +89,18 @@ python "$v/layout_compare.py" --portable
 The portable path makes a disposable source copy, omits SAX imports, and
 uses NumPy for the JAX array and exponential calls. It assembles every
 connection as one sparse system with SciPy. This exercises MEOW's original
-geometry, local Tidy3D mode provider and interface formulas. It leaves
-upstream SAX/KLU, gplugins' S-parameter wrapper and the upstream field
-regressions unverified. No cloud solver runs.
+geometry, local Tidy3D mode provider and interface formulas. The upstream SAX/KLU device sweeps and gplugins' full S-parameter wrapper
+remain unverified. No cloud solver ran. Under QEMU, all five unmodified
+MEOW tests in `src/tests/test_eme_fixes.py` and EMEPy's two-mode SAX test
+[passed](../validation/results/qemu-regressions.txt) in 182.35 seconds.
+Run this from the separate layout environment with the original MEOW tree.
+
+```bash
+PYTHONPATH=../emepy:meow/src JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu \
+qemu-x86_64-static -cpu max .venv/bin/python -m pytest -c ../emepy/pytest.ini \
+    -o addopts= -p no:cacheprovider meow/src/tests/test_eme_fixes.py \
+    ../emepy/tests/test_layout.py::test_sax -q
+```
 
 The exports store numeric fields, transverse grids, indices, directed overlaps,
 interface matrices and cascades. The replay uses the original order and

@@ -1,8 +1,9 @@
-"""Run against the unmodified checkout with the legacy lock and investigation/ on PYTHONPATH."""
+"""Run against the unmodified checkout with the legacy lock and stock source on PYTHONPATH."""
 from pathlib import Path
 import sys
 import numpy as np
-from issue12 import rib, MSEMpy, ModelTools, InterfaceMultiMode
+from stock_geometry import rib
+from emepy import MSEMpy, ModelTools, InterfaceMultiMode
 from emepy import ActivatedLayer
 
 root = Path(sys.argv[1])

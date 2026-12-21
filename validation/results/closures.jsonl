@@ -1,0 +1,18 @@
+{"case": "rib_0.1_4", "method": "admittance", "gain": 0.9764775823020292, "measured": 0.9829833920196049, "fitted_reciprocity": 5.631447840599975e-09, "magnitudes": [0.9880202891376331, 0.9856116241766765]}
+{"case": "rib_0.1_4", "method": "dual", "gain": 0.99985607372717, "measured": 1.00757747722225, "fitted_reciprocity": 5.71642384460402e-09, "magnitudes": [0.9999260710283959, 0.9999079397145796]}
+{"case": "rib_0.1_4", "method": "balanced", "gain": 0.976290759432808, "measured": 0.9826389386265364, "fitted_reciprocity": 2.433848395022803e-05, "magnitudes": [0.988049956689016, 0.9865914899903323]}
+{"case": "rib_0.1_12", "method": "admittance", "gain": 0.976794585685145, "measured": 0.9830109352829507, "fitted_reciprocity": 1.456131444569691e-10, "magnitudes": [0.9880238670390457, 0.9856191461626528]}
+{"case": "rib_0.1_12", "method": "dual", "gain": 0.9998574281038173, "measured": 1.007578898902493, "fitted_reciprocity": 2.183754662951979e-10, "magnitudes": [0.9999243100008731, 0.999907517936858]}
+{"case": "rib_0.1_12", "method": "balanced", "gain": 0.9764044531677627, "measured": 0.9826919886863782, "fitted_reciprocity": 0.0010078173432440832, "magnitudes": [0.98805013342034, 0.9865919193742017]}
+{"case": "rib_0.2_2", "method": "admittance", "gain": 0.9764544078197187, "measured": 0.9764608193234442, "fitted_reciprocity": 3.7700293895632364e-10, "magnitudes": [0.9880681107279923, 0.9857566819904555]}
+{"case": "rib_0.2_2", "method": "dual", "gain": 0.9998568199249974, "measured": 1.000071124919222, "fitted_reciprocity": 3.686933152294978e-10, "magnitudes": [0.9999267115258421, 0.999910990779671]}
+{"case": "rib_0.2_2", "method": "balanced", "gain": 0.9763514397548153, "measured": 0.9763711488132055, "fitted_reciprocity": 8.972916358648987e-06, "magnitudes": [0.9881033273626021, 0.9867607224742426]}
+{"case": "evanescent_coupler", "method": "admittance", "gain": 0.999368182328969, "measured": 0.9993681823289703, "fitted_reciprocity": 8.330290326052869e-13, "magnitudes": [0.7242707789832313]}
+{"case": "evanescent_coupler", "method": "dual", "gain": 0.9999998969858379, "measured": 0.9999998988812213, "fitted_reciprocity": 8.636962447327072e-13, "magnitudes": [0.7270062978736022]}
+{"case": "evanescent_coupler", "method": "balanced", "gain": 0.9994759084428524, "measured": 0.9994759083540676, "fitted_reciprocity": 0.008855088496131763, "magnitudes": [0.7268585709229199]}
+{"case": "mmi", "method": "admittance", "gain": 0.9970881879686502, "measured": 0.9970881879686497, "fitted_reciprocity": 1.4557385035207837e-13, "magnitudes": [0.5610927072576122]}
+{"case": "mmi", "method": "dual", "gain": 0.9999981892735259, "measured": 0.9999981892741663, "fitted_reciprocity": 1.537552246695732e-13, "magnitudes": [0.5621431045606831]}
+{"case": "mmi", "method": "balanced", "gain": 0.9973869160529721, "measured": 0.9973869160536091, "fitted_reciprocity": 0.0030680315777965404, "magnitudes": [0.5614260973760921]}
+{"case": "taper", "method": "admittance", "gain": 0.9999938383266669, "measured": 0.9999938383266669, "fitted_reciprocity": 8.438203702811309e-13, "magnitudes": [0.9957643799920702]}
+{"case": "taper", "method": "dual", "gain": 0.9999999999994439, "measured": 1.000033801286636, "fitted_reciprocity": 9.238955033587464e-13, "magnitudes": [0.9999725756136532]}
+{"case": "taper", "method": "balanced", "gain": 1.0005720816682269, "measured": 1.0005720817230743, "fitted_reciprocity": 0.0014745254844774442, "magnitudes": [0.9999698349166198]}
