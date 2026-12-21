@@ -195,6 +195,11 @@ class EME:
         from .adjoint import network_gradient
         return network_gradient(self, source, target)
 
+    def to_sax(self, *, backend="jax"):
+        """Differentiable single-wavelength model with live base-period lengths."""
+        from .autodiff import length_model
+        return length_model(self, backend=backend)
+
     def to_simphony(self, *, sections=False, backend="fg"):
         """Export a single-wavelength Simphony component with leftN and rightN ports.
 

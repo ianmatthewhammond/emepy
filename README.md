@@ -4,6 +4,10 @@ This local development version targets CPU simulation of lossless dielectric
 waveguides with propagating modes. The junction models are experimental.
 Gratings and short tapers in particular need independent convergence checks.
 
+- [Build and rewrite typed photonics graphs](docs/graphs.md)
+- [Reuse a scattering graph for diffraction and inspect a time-stepping loop](docs/bridge.md)
+- [Simulate open vector sections and permittivity maps](docs/vector.md)
+- [Differentiate complex circuits and pixel designs with JAX](docs/differentiable.md)
 - [Install and test the CPU wheel](docs/install.md)
 - [Run a device and inspect flux and interface diagnostics](docs/numerics.md)
 - [Optimize a taper, differentiate a mode or inspect a periodic network gradient](docs/adjoints.md)

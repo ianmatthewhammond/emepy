@@ -2,11 +2,13 @@
 
 from importlib import import_module
 
-__version__ = "1.3.0.dev3"
+__version__ = "1.3.0.dev4"
 __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
+    "vector": "Vector Rectangle PixelSection",
+    "graph": "Graph Operation",
     "design": "Taper",
     "planar": "Planar",
     "spectral": "Strip",

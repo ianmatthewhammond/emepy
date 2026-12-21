@@ -12,16 +12,16 @@ from scipy.linalg import block_diag, eig, solve
 from .materials import Si, SiO2
 
 
-def _window(frequency, span, width, sine=False, derivative=False):
+def _window(frequency, span, width, sine=False, derivative=False, *, xp=np):
     """Matrix of a centered indicator in orthonormal sine or cosine functions."""
-    a = frequency[:, None] * width / (2 * np.pi)
+    a = xp.asarray(frequency)[:, None] * width / (2 * np.pi)
     norm = np.sqrt(np.where(frequency == 0, 1.0, 2.0) / span)
     scale = np.outer(norm, norm)
     if derivative:
         wall = (np.sin if sine else np.cos)(frequency * width / 2)
         return scale * np.outer(wall, wall)
     sign = -1 if sine else 1
-    return width / 2 * scale * (np.sinc(a - a.T) + sign * np.sinc(a + a.T))
+    return width / 2 * scale * (xp.sinc(a - a.T) + sign * xp.sinc(a + a.T))
 
 
 @dataclass(frozen=True)
@@ -54,38 +54,45 @@ class Strip:
 
     def operators(self, width, *, derivative=False):
         """Return symmetric P,Q in E'=i P H, H'=i Q E for H=(Hy,-Hx)."""
+        if not np.isrealobj(width) or not 0 < width < self.box[0]:
+            raise ValueError("Width must be inside the box")
+        return self._operators(width, derivative=derivative, xp=np)
+
+    def _operators(self, width, *, derivative=False, xp):
+        # xp lets XLA trace the very same material integrals and inverses.
         nx, ny = self.order
         x, y = self.box
-        if not np.isrealobj(width) or not 0 < width < x:
-            raise ValueError("Width must be inside the box")
         k = 2 * np.pi / self.wavelength
         base = self.clad**2
         jump = 1 / self.core**2 - 1 / base
         a = 2 * np.pi * np.arange(nx) / x
         b = 2 * np.pi * (np.arange(ny) + 0.5) / y
-        cx = _window(a, x, width)
-        sx = _window(a[1:], x, width, True)
+        cx = _window(a, x, width, xp=xp)
+        sx = _window(a[1:], x, width, True, xp=xp)
         cy = _window(b, y, self.height)
         sy = _window(b, y, self.height, True)
 
         # Normal electric component uses the inverse rule at each pair of walls.
         def normal(window):
             eye = np.eye(len(window))
-            return np.linalg.solve(eye / base + jump * window, eye) - base * eye
+            return xp.linalg.solve(eye / base + jump * window, eye) - base * eye
 
         if derivative:
             dc = _window(a, x, width, derivative=True)
             ds = _window(a[1:], x, width, True, True)
             ix = normal(cx) + base * np.eye(nx)
             deps = block_diag(np.kron(-jump * ix @ dc @ ix, cy), np.kron(ds, normal(sy)))
-        eps = block_diag(np.kron(normal(cx), cy), np.kron(sx, normal(sy)))
+        ex = xp.kron(normal(cx), xp.asarray(cy))
+        ey = xp.kron(sx, normal(sy))
+        zeros = xp.zeros((len(ex), len(ey)))
+        eps = xp.block([[ex, zeros], [zeros.T, ey]])
         n = nx * ny
         dim = 2 * n - ny
         eps += base * np.eye(dim)
         # Ez is tangential at each dielectric wall. Project epsilon
         # before eliminating Ez so that its continuity is respected.
         contrast = self.core**2 - base
-        inv_z = np.linalg.inv(base * np.eye(n - ny) + contrast * np.kron(sx, cy))
+        inv_z = xp.linalg.inv(base * np.eye(n - ny) + contrast * xp.kron(sx, xp.asarray(cy)))
         kx = np.repeat(a, ny)
         ky = np.tile(b, nx)
         curl = np.hstack([np.diag(ky), np.diag(kx)[:, ny:]])
