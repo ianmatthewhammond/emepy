@@ -51,3 +51,7 @@ For the measured traces M = E† H and G = (M + M†)/2, the largest generalized
 The reduced spectral matcher avoids a large factorization on well-conditioned problems. When a separate E or H elimination becomes singular or amplifies intermediate traces excessively, the solver falls back to simultaneous continuity of both tangential fields. It balances both equation blocks and column magnitudes, then restores the original coordinates. This resolves a case where a reduced inverse gave about 0.000508 absolute error despite a well-conditioned physical matching system.
 
 Spectral interfaces check trace-space tags when both providers supply them. Direct use of custom untagged matrices puts responsibility for the common frame on the caller. Pure evanescent interior sections are supported. Both exterior leads must supply at least one traveling port. An immediately reversed pair reuses the same interface with swapped coordinates. The tests cover exact barrier tunneling, mismatched basis frames and wavelengths, repeated modal changes of coordinates and explicit versus periodic strict checks.
+
+## Unresolved ports
+
+A singular physical flux metric prevents a power interpretation even when strict mode is disabled. Both modes reject that case. For a resolved metric, non-strict mode warns on excessive aperture gain and returns the raw matrix. Strict mode rejects it.

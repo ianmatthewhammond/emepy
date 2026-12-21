@@ -189,3 +189,43 @@ def test_data_only_boundary():
         assert "tile rules" in reply[3]["result"]["flags"]
         assert len(reply[-1]["result"]["trials"]) == 2
         assert reply[4]["result"] == []
+
+
+def test_failure_does_not_repeat_after_resume(tmp_path, monkeypatch):
+    params = dict(path=tmp_path / "restart.db", meshes=grids, search=Search(steps=1, batch=1))
+    with Campaign(seed, **params) as c:
+        attempted = c.ask()[0][1]
+        original = Evaluator.__call__
+
+        def fail(ev, d):
+            if d == attempted:
+                raise ValueError("Channel near cutoff")
+            return original(ev, d)
+
+        monkeypatch.setattr(Evaluator, "__call__", fail)
+        first = next(c.run(1))
+        assert first["flags"] == ["failed:ValueError"] and not first["estimates"]
+    with Campaign(seed, **params) as c:
+        assert c.ask()[0][1] != attempted
+        second = next(c.run(1))
+        assert second["estimates"] and "boundary" in second
+        assert second["boundary"]["ports"] == second["estimates"][-1]["ports"]
+
+
+def test_binary_finish_and_separate_domain_check():
+    from emepy import TileRules
+
+    d = Blueprint("density", [[0, 0, 0.9, 0.9, 0.9, 0.9, 0, 0]], [0.8])
+    with Campaign(
+        seed,
+        meshes=grids,
+        search=Search(steps=0),
+        tile_rules=TileRules(),
+        limits=Limits(power=1, gradient=1),
+    ) as c:
+        a, b = list(c.run(1, policy=lambda state: [("relax", d)]))
+        assert a["relaxed"] and b["action"] == "binary" and b["parent"] == a["id"]
+        assert b["geometry"]["passed"] and not b["relaxed"]
+        m = c.boundary.model.mesh
+        assert m.extent > grids[-1].extent
+        assert m.extent / m.elements == pytest.approx(grids[-1].extent / grids[-1].elements)

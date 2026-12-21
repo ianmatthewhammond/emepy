@@ -180,7 +180,7 @@ class Search:
         restart = ends[0] + t[:, None] * (ends[1] - ends[0])
         yield "restart", "restart on a linear taper", p.replace(rows=np.clip(restart, lo, hi))
 
-    def propose(self, history):
+    def propose(self, history, *, attempted=()):
         """Rank edits from low-loss parents, preferring fresh layouts.
 
         History stores (Blueprint, loss) pairs for the same problem. A batch
@@ -209,6 +209,7 @@ class Search:
             return layout(p), tuple(p.x.round(14))
 
         seen = {key(p) for p, _ in ranked}
+        seen.update(key(p) for p in attempted)
         layouts = {layout(p) for p, _ in ranked}
         chosen = []
         # A symmetry-constrained optimum can have an exactly zero gradient
