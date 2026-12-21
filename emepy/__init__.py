@@ -2,11 +2,13 @@
 
 from importlib import import_module
 
-__version__ = "1.3.0.dev1"
+__version__ = "1.3.0.dev2"
 __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
+    "design": "Taper",
+    "spectral": "Strip",
     "eme": "EME am_master",
     "mode": "EigenMode Mode Mode1D",
     "fd": "MSEMpy MSTidy3D ModeSolver ModeSolver1D",

@@ -127,7 +127,20 @@ class MSEMpy(ModeSolver):
         self.n = n
         self.PML = PML
 
-        if epsfunc is None and (not subpixel or self.width is None):
+        if (epsfunc is None and width is None and thickness is not None
+                and n is not None and np.shape(n) == (len(self.x) - 1,)):
+            # A 1D cell profile, e.g. DynamicRect2D. Preserve the original
+            # node grid and extend into y with the same fill rule as the leads.
+            y0, y1 = self.y[:-1] - center[1], self.y[1:] - center[1]
+            fill = np.maximum(0, np.minimum(y1, thickness/2) - np.maximum(y0, -thickness/2)) / (y1-y0)
+            if not subpixel:
+                fill = (np.abs(y0 + y1) <= thickness).astype(float)
+            profile = self.cladding_index + (np.asarray(n)[:, None] - self.cladding_index) * fill
+            self.epsfunc = get_epsfunc(
+                None, None, cladding_width, cladding_thickness, self.core_index, self.cladding_index,
+                profile=profile, nx=(self.x[1:]+self.x[:-1])/2, ny=(self.y[1:]+self.y[:-1])/2,
+            )
+        elif epsfunc is None and (not subpixel or self.width is None):
             self.epsfunc = get_epsfunc(
                 self.width,
                 self.thickness,
