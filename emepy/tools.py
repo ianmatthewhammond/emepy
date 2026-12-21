@@ -213,9 +213,9 @@ class get_epsfunc(object):
 
         n = self.profile
         xx, yy = np.meshgrid(np.real(x_), np.real(y_))
-        n = np.interp(np.real(x_), np.real(self.nx), n).astype(complex)
+        n = np.interp(np.real(x_), np.real(self.nx), n)
         n = np.repeat(n, len(y_)).reshape((len(n), len(y_)))
-        n = np.where((np.abs(np.real(yy.T) - self.center[1]) <= self.thickness * 0.5), n, self.cladding_index + 0j) ** 2
+        n = np.where((np.abs(np.real(yy.T) - self.center[1]) <= self.thickness * 0.5), n, self.cladding_index) ** 2
         return n
 
     # Case 3 : 2D n is defined

@@ -28,3 +28,25 @@ def star(a, b, n_internal):
     out[:l, :l] += a[:l, :l]
     out[l:, l:] += b[n:, n:]
     return out
+
+
+def repeat(cell, join, count):
+    """(cell ⋆ return)^(count−1) ⋆ cell. Return S and actual star count."""
+    if count < 1:
+        raise ValueError("Positive period count required")
+    if count == 1:
+        return cell.s_params[0], 0
+    n = cell.left_ports
+    block = star(cell.s_params[0], join.s_params[0], cell.right_ports)
+    products = 1
+    result = cell.s_params[0]
+    remaining = int(count)-1
+    while remaining:
+        if remaining & 1:
+            result = star(block, result, n)
+            products += 1
+        remaining >>= 1
+        if remaining:
+            block = star(block, block, n)
+            products += 1
+    return result, products

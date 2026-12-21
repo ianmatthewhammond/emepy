@@ -42,7 +42,7 @@ def test_impedance_and_phase(z, phi):
         j = cls(a, b)
         np.testing.assert_allclose(j.s_parameters()[0], expected, atol=1e-10, rtol=0)
         assert j.diagnostics["reciprocity_error"] < 1e-10
-    for method in ("projection", "least_squares"):
+    for method in ("projection", "least_squares", "dual", "balanced"):
         np.testing.assert_allclose(junction([left], [right], method=method), expected, atol=1e-10, rtol=0)
 
 

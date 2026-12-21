@@ -37,7 +37,7 @@ def get_simulation():
     )  # Second half of bragg grating
 
     # Create simulation
-    eme = EME(num_periods=num_periods, quiet=True)
+    eme = EME(num_periods=num_periods, mesh_z=40, quiet=True)
     eme.add_layer(Layer(mode_solver1, num_modes, wavelength, length))  # First half of bragg grating
     eme.add_layer(Layer(mode_solver2, num_modes, wavelength, length))  # Second half of bragg grating
 

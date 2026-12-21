@@ -1,6 +1,5 @@
 import numpy as np
 import numpy
-from emepy.tools import interp2d
 
 
 
@@ -95,7 +94,7 @@ class Monitor(object):
 
     def reset_monitor(self) -> None:
         """Resets the fields in the monitor"""
-        self.field *= 0
+        self.field.fill(0)
         # self.sources = []
         # self.left_source = False
         # self.right_source = False
@@ -153,184 +152,39 @@ class Monitor(object):
             the requested field
         """
 
-        # Default axes is created upon class creation
-        if axes is None:
-            axes = self.axes
+        from scipy.interpolate import interp1d
 
-        # Cannot get plane that was never stored during simulation
-        if (self.axes != axes) and (self.axes != "xyz"):
-            raise Exception(
-                "Different 2D plane was stored during simulation than is being requested. Stored axes: {} different from Requested axes: {}".format(
-                    self.axes, axes
-                )
-            )
+        axes = self.axes if axes is None else "".join(sorted(axes))
+        if axes not in ("xy","xz","yz","xyz") or not set(axes).issubset(self.axes):
+            raise ValueError(f"Cannot extract {axes} from {self.axes}")
+        grids = dict(x=self.grid_x, y=self.grid_y, z=self.grid_z)
 
-        if axes in ["xz", "zx", "yz", "zy", "xyz", "yxz", "xzy", "yzx", "zxy", "zyx"]:
-            # Ensure z range is in proper format
-            try:
-                if z_range is None:
-                    start, end = [self.start, self.end]
-                else:
-                    start, end = z_range
-            except Exception as e:
-                raise Exception(
-                    "z_range should be a tuple or list of the form (start, end)"
-                    "representing the range of the z values to extract where start"
-                    "and end are floats such as (0, 1) for a 1 µm range"
-                ) from e
+        def component_values(name):
+            field = self.field[self.components.index(name)]
+            for dim, axis in reversed(list(enumerate(self.axes))):
+                if axis not in axes:
+                    grid = grids[axis]
+                    index = (0 if axis == "z" else len(grid)//2) if location is None else np.argmin(abs(grid-location))
+                    field = np.take(field, index, axis=dim)
+            return field
 
-            # Get start and end
-            def difference_start(list_value):
-                return abs(list_value - start)
-
-            def difference_end(list_value):
-                return abs(list_value - end)
-
-            s = self.lengths.index(min(self.lengths, key=difference_start))
-            e = self.lengths.index(min(self.lengths, key=difference_end)) + 1
-            default_grid_z = self.lengths[s:e]
-
-            def m(list_value):
-                return abs(list_value - self.grid_z[0])
-
-            m = self.lengths.index(min(self.lengths, key=m))
-            s -= m
-            e -= m
-
-        elif axes in ["xy", "yx"]:
-            default_grid_z = self.grid_z
+        if component in ("E", "H"):
+            field = sum(abs(component_values(component+a))**2 for a in "xyz")
         else:
-            raise Exception("Incorrect axes format")
-
-        # Get default x, y, z grids
-        default_grid_x = self.grid_x
-        default_grid_y = self.grid_y
-
-        interp_x = False if (grid_x is None) else True
-        interp_y = False if (grid_y is None) else True
-
-        # Identify components; components=['Ex','Ey','Ez','Hx','Hy','Hz','n','E','H']
-        results = {}
-        for i, c in zip(range(len(self.components)), self.components):
-
-            # Perform if needed interpolations and place components
-            if self.axes == "xyz":
-                # xz plane
-                if axes in ["xz", "zx"]:
-                    if location:
-
-                        def d(list_value):
-                            return abs(list_value - location)
-
-                        index = list(default_grid_x).index(min(default_grid_x, key=d))
-                    else:
-                        index = int(len(self.field[i][0]) / 2)
-                    results[c] = self.field[i][:, index, s:e]
-
-                # yz plane
-                elif axes in ["yz", "zy"]:
-                    if location:
-
-                        def d(list_value):
-                            return abs(list_value - location)
-
-                        index = list(default_grid_y).index(min(default_grid_y, key=d))
-                    else:
-                        index = int(len(self.field[i]) / 2)
-                    results[c] = self.field[i][index, :, s:e]
-
-                # xy plane
-                elif axes in ["xy", "yx"]:
-                    if location:
-
-                        def d(list_value):
-                            return abs(list_value - location)
-
-                        index = list(default_grid_z).index(min(default_grid_z, key=d))
-                    else:
-                        index = 0
-                    results[c] = self.field[i][:, :, index]
-
-                # xyz volume
-                elif axes in ["xyz", "yxz", "xzy", "yzx", "zxy", "zyx"]:
-                    results[c] = self.field[i][:, :, s:e]
-
-            elif self.axes in ["xz", "yz", "zx", "zy"]:
-                results[c] = self.field[i][:, s:e]
-
-            elif self.axes in ["xy", "yx"]:
-                results[c] = self.field[i][:, :]
-
-        # Create E and H fields
-        if component == "E":
-            results["E"] = np.abs(results["Ex"]) ** 2 + np.abs(results["Ey"]) ** 2 + np.abs(results["Ez"]) ** 2
-        if component == "H":
-            results["H"] = np.abs(results["Hx"]) ** 2 + np.abs(results["Hy"]) ** 2 + np.abs(results["Hz"]) ** 2
-
-        # List to return
-        grid_field = []
-
-        # Custom 2D interpolation function
-        def custom_interp2d(field, old_a, old_b, new_a, new_b):
-            # from scipy.interpolate import griddata
-            # aa, bb = np.meshgrid(new_a, new_b)
-            # aa_old, bb_old = np.meshgrid(old_a, old_b)
-            # points = np.array((aa_old.flatten(), bb_old.flatten())).T
-            # real = griddata(points, np.real(field).flatten(), (aa, bb)).astype(np.complex128)
-            # imag = griddata(points, np.real(field).flatten(), (aa, bb)).astype(np.complex128)
-            # return real + 1j * imag
-            return interp2d(new_a, new_b, old_a, old_b, field, sci=False)
-
-        # Custom 3D interpolation function
-        def custom_interp3d(field, old_a, old_b, old_c, new_a, new_b, new_c):
-            from scipy.interpolate import griddata
-            aa, bb, cc = np.meshgrid(new_a, new_b, new_c)
-            aa_old, bb_old, cc_old = np.meshgrid(old_a, old_b, old_c)
-            points = np.array((aa_old.flatten(), bb_old.flatten(), cc_old.flatten())).T
-            return griddata(points, np.real(field), (aa, bb, cc)).astype(np.complex128) + 1j * griddata(
-                points, np.real(field), (aa, bb)
-            ).astype(np.complex128)
-
-        # Add to return list the grid
-        if axes in ["xz", "zx"]:
-            x = default_grid_x if not interp_x else grid_x
-            z = default_grid_z
-            grid_field.append(np.array(x))
-            grid_field.append(np.array(z))
-            if interp_x:
-                results[component] = custom_interp2d(results[component], default_grid_z, default_grid_x, z, x)
-        elif axes in ["yz", "zy"]:
-            y = default_grid_y if not interp_y else grid_y
-            z = default_grid_z
-            grid_field.append(np.array(y))
-            grid_field.append(np.array(z))
-            if interp_y:
-                results[component] = custom_interp2d(results[component], default_grid_z, default_grid_y, z, y)
-        elif axes in ["xyz", "yxz", "xzy", "yzx", "zxy", "zyx"]:
-            x = default_grid_x if not interp_x else grid_x
-            y = default_grid_y if not interp_y else grid_y
-            z = default_grid_z
-            grid_field.append(np.array(x))
-            grid_field.append(np.array(y))
-            grid_field.append(np.array(z))
-            if interp_x or interp_y:
-                results[component] = custom_interp3d(
-                    results[component], default_grid_x, default_grid_y, default_grid_z, x, y, z
-                )
-        elif axes in ["xy", "yx"]:
-            x = default_grid_x if not interp_x else grid_x
-            y = default_grid_y if not interp_y else grid_y
-            grid_field.append(np.array(x))
-            grid_field.append(np.array(y))
-            if interp_x or interp_y:
-                results[component] = custom_interp2d(results[component], default_grid_x, default_grid_y, x, y)
-        else:
-            raise Exception("Please choose valid axes")
-
-        # Add to return list the field
-        grid_field.append(np.array(results[component]))
-
-        return grid_field
+            field = component_values(component)
+        if "z" in axes and z_range is not None:
+            z = grids["z"]
+            selection = (z >= z_range[0]-1e-13) & (z <= z_range[1]+1e-13)
+            if not np.any(selection):
+                raise ValueError("No data within z_range")
+            field = field[..., selection]
+            grids["z"] = z[selection]
+        for axis, target in (("x", grid_x), ("y", grid_y)):
+            if axis in axes and target is not None:
+                old = grids[axis]
+                grids[axis] = np.asarray(target)
+                field = interp1d(old, field, axis=axes.index(axis), bounds_error=True)(target)
+        return [*(grids[a] for a in axes), field]
 
     def get_source_visual(self, min, max) -> "numpy.ndarray":
         """Returns a mask with lines indicating where a source is"""
@@ -444,7 +298,7 @@ class Monitor(object):
                     extent=[np.real(zn[0]), np.real(zn[-1]), np.real(yn[0]), np.real(yn[-1])],
                     cmap=cmap_lookup["n"],
                 )
-            vmin, vmax = (np.real(np.min(field)), np.real(np.max(field)))
+            vmin, vmax = (np.min(field.real), np.max(field.real))
             alpha = 1 if not show_geometry else 0.85
 
             # Plot sources

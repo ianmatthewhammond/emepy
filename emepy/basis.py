@@ -1,6 +1,6 @@
 """Mode reuse keyed on the actual sampled operator and material grid."""
 from collections import OrderedDict
-from copy import deepcopy
+from copy import deepcopy, copy
 from hashlib import sha256
 from importlib.metadata import version
 from functools import lru_cache
@@ -53,7 +53,7 @@ class ModeCache:
         else:
             if type(solver) is MSEMpy:
                 # Do not retain a second copy of the raw FD solver in each layer.
-                solver = deepcopy(solver)
+                solver = copy(solver)
                 solver.num_modes = count
             elif getattr(solver, "num_modes", count) < count:
                 raise ValueError("Provider has too few modes for the requested buffer")
@@ -67,6 +67,14 @@ class ModeCache:
                 self.entries[tag] = deepcopy(modes)
                 if len(self.entries) > self.capacity:
                     self.entries.popitem(last=False)
-        active = ActivatedLayer(modes, layer.wavelength, layer.length)
+        for index, m in enumerate(modes):
+            if not np.isfinite(m.neff) or abs(np.imag(m.neff)) > 1e-8 or np.real(m.neff) <= 0:
+                raise ValueError(f"Mode {index} is not lossless and propagating. Reduce num_modes or mode_buffer")
+        try:
+            active = ActivatedLayer(modes, layer.wavelength, layer.length)
+        except ValueError as exc:
+            if buffer:
+                raise ValueError("All modes including mode_buffer require positive forward flux") from exc
+            raise
         layer.activated_layers = {0: [active]}
         return active

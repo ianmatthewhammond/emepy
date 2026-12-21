@@ -49,7 +49,7 @@ def measure(left, right, label, dest, method="admittance"):
     edited = (u * np.where(v>1,1/np.maximum(v,1),v)) @ vh
     np.savez(dest/f"{label}.npz", raw=s, device=device, gram=d["gram"], edited=edited,
              overlap=d["overlap"], e=d["e_residual"], h=d["h_residual"])
-    result = dict(label=label, n=n, max=float(abs(s).max()), gain=d["flux_gain"],
+    result = dict(label=label, n=n, max=float(abs(s).max()), gain=d["flux_gain"], model_gain=d["propagation_gain"],
                   device_gain=flux_gain(device, d["gram"]), flux=power, rank=d["rank"],
                   condition=d["condition"], singular=d["singular"].tolist(), matches=d["matches"],
                   h_adjustment=d["h_adjustment"], reciprocity=d["reciprocity_error"],

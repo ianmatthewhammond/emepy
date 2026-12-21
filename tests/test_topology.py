@@ -4,7 +4,7 @@ import pytest
 from scipy.linalg import block_diag
 from emepy import EME, Layer, ModelTools
 from emepy.network import star
-from test_junction import Fixed, wave
+from .test_junction import Fixed, wave
 
 pytestmark = pytest.mark.fast
 
@@ -61,8 +61,10 @@ def test_zero_and_split():
 
 
 def test_buffer_missing_mode():
-    left = Layer(Fixed(wave(),wave(pol=1)),1,1.,.14)
-    right = Layer(Fixed(wave(pol=1),wave()),1,1.,.12)
+    orth = wave(pol=1)
+    orth.neff = 1.2
+    left = Layer(Fixed(wave(),orth),1,1.,.14)
+    right = Layer(Fixed(orth,wave()),1,1.,.12)
     with pytest.raises(ValueError, match="Increase mode_buffer"):
         EME([left,right],require_partner=True).propagate()
     e = EME([left,right],mode_buffer=1,require_partner=True)
@@ -77,3 +79,36 @@ def test_invalid_cascade():
         star(np.eye(2), np.eye(2), 1)
     with pytest.raises(ValueError):
         star(np.eye(2), np.eye(2), 2)
+
+
+def test_cross_power_does_not_accumulate_with_length():
+    m, n = wave(), wave(pol=1)
+    n.neff = 1.5
+    mixed = n + m*.02
+    external = Layer(Fixed(m,n),2,1.,.15)
+    inside = Layer(Fixed(m,mixed),2,1.,.1)
+    eme = EME([external,inside,external],num_periods=3)
+    for length in np.linspace(0,2,11):
+        inside.length = length
+        eme.propagate()
+        assert eme.flux_gain < 1 + 1e-12
+        assert eme.propagation_gain < 1 + 1e-12
+        assert eme.diagnostics[0]["fitted_reciprocity_error"] < 1e-12
+        assert max(eme.diagnostics[0]["h_adjustment"]) > 0
+
+
+def test_unsignable_provider_and_cluster_guard():
+    layers = cell()
+    eme = EME(layers)
+    before = eme.s_parameters()
+    layers[0].mode_solver.modes = [wave(2.)]
+    assert not np.allclose(before, eme.s_parameters())
+    with pytest.raises(ValueError, match="cluster"):
+        EME([Layer(Fixed(wave(),wave(pol=1)),1,1.,.2)], mode_buffer=1).propagate()
+
+
+def test_lossless_buffer_only():
+    evanescent = wave(pol=1)
+    evanescent.neff = .3j
+    with pytest.raises(ValueError, match="mode_buffer"):
+        EME([Layer(Fixed(wave(),evanescent),1,1.,.2)],mode_buffer=1).propagate()

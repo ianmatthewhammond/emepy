@@ -1,8 +1,11 @@
 """Serial eigenmode expansion."""
 import numpy as np
 
+from emepy.fields import amplitudes, coefficients, fill
+from emepy.network import repeat
 from emepy.basis import ModeCache, key
-from emepy.scattering import unmatched
+from emepy.scattering import unmatched, flux_gram, flux_gain, propagation_gram, traces
+from scipy.linalg import block_diag
 from emepy.models import Layer, Model, ModelTools, InterfaceMultiMode, InterfaceSingleMode
 from emepy.monitors import Monitor
 
@@ -34,10 +37,13 @@ class EME:
 
     def reset(self, full_reset=True, parallel=False, configure_parallel=True):
         if full_reset:
+            if parallel:
+                from mpi4py import MPI
+                self.comm = MPI.COMM_WORLD
             self.parallel = parallel
             self.layers = []
             self.cache.entries.clear()
-        self.size = 1
+        self.size = self.comm.Get_size() if self.parallel else 1
         self.monitors = []
         self.custom_monitors = []
         self._invalidate()
@@ -73,12 +79,36 @@ class EME:
             raise ValueError("Use integer periods and a positive wavelength")
         if any(layer.wavelength != self.wavelength for layer in self.layers):
             raise ValueError("Use one wavelength for all layers")
-        self.activated_layers[0] = [self.cache.activate(layer, self.mode_buffer) for layer in self.layers]
+        if self.size == 1:
+            self.activated_layers[0] = [self.cache.activate(layer, self.mode_buffer) for layer in self.layers]
+        else:
+            local = {}
+            error = None
+            try:
+                for i in range(self.comm.Get_rank(), len(self.layers), self.size):
+                    local[i] = self.cache.activate(self.layers[i], self.mode_buffer)
+            except Exception as exc:
+                error = str(exc)
+            errors = self.comm.allgather(error)
+            if any(e is not None for e in errors):
+                raise RuntimeError(f"Distributed mode solve failed {errors}")
+            all_layers = {i: a for group in self.comm.allgather(local) for i, a in group.items()}
+            self.activated_layers[0] = [all_layers[i] for i in range(len(self.layers))]
+        if self.mode_buffer:
+            for active in (self.activated_layers[0][0], self.activated_layers[0][-1]):
+                neff = np.array([m.neff for m in active.modes])
+                k = len(neff)-self.mode_buffer
+                if np.min(abs(neff[:k,None]-neff[None,k:])) < 1e-6:
+                    raise ValueError("Port cut splits a degenerate cluster. Request the full cluster")
         self.state = 2
 
     def _join(self, left, right):
         cls = InterfaceSingleMode if left.num_modes == right.num_modes == 1 else InterfaceMultiMode
-        interface = cls(left, right, method=self.method)
+        options = {}
+        if self.mode_buffer and self.method == "admittance":
+            e,h = traces(left.modes[:-self.mode_buffer]+right.modes[:-self.mode_buffer])
+            options["admittance"] = np.linalg.norm(h)/np.linalg.norm(e)
+        interface = cls(left, right, method=self.method, **options)
         d = interface.diagnostics
         d["unmatched"] = unmatched(d["overlap"], left.modes, right.modes,
                                    (left.num_modes-self.mode_buffer, right.num_modes-self.mode_buffer))
@@ -98,11 +128,12 @@ class EME:
 
     def build_network(self):
         cell = self.networks[0]
+        self.period_products = 0
         result = cell
         if self.num_periods > 1:
             self.return_join = self._join(self.parts[-1], self.parts[0])
-            for _ in range(1, self.num_periods):
-                result = ModelTools._prop_all(result, self.return_join, cell)
+            s, self.period_products = repeat(cell, self.return_join, self.num_periods)
+            result = Model(s, cell.left_ports, self.wavelength)
         self.full_network = result
         self.join_count = len(self.layers) * self.num_periods - 1
         if self.mode_buffer:
@@ -110,6 +141,13 @@ class EME:
             keep = np.r_[:nl, result.left_ports:result.left_ports+nr]
             result = Model(result.s_params[0][np.ix_(keep, keep)], nl, self.wavelength)
         self.network = result
+        left = self.parts[0].modes[:result.left_ports]
+        right = self.parts[-1].modes[:result.right_ports]
+        gl, gr = flux_gram(left), flux_gram(right)
+        self.flux_gram = block_diag(gl,gr)
+        self.propagation_gram = block_diag(propagation_gram(gl,left), propagation_gram(gr,right))
+        self.flux_gain = flux_gain(result.s_params[0], self.flux_gram)
+        self.propagation_gain = flux_gain(result.s_params[0], self.propagation_gram)
         self.signature = self._signature()
         self.state = 6
 
@@ -123,11 +161,95 @@ class EME:
         return self.network
 
     def _signature(self):
-        return (self.num_periods, self.mode_buffer, self.method, self.require_partner, tuple(
+        signature = (self.num_periods, self.mode_buffer, self.method, self.require_partner, tuple(
             (id(l.mode_solver), l.length, l.wavelength, l.num_modes, key(l.mode_solver, l.num_modes + self.mode_buffer))
             for l in self.layers))
+        return None if any(k[-1] is None for k in signature[-1]) else signature
 
     def s_parameters(self, freqs=None):
-        if self.network is None or self.signature != self._signature():
+        if self.network is None or self.signature is None or self.signature != self._signature():
             self.propagate()
         return self.network.s_parameters(freqs)
+
+    def get_sources(self):
+        length = self._get_total_length()
+        sources = {0: []}
+        for monitor in self.monitors + self.custom_monitors:
+            for source in monitor.sources:
+                period = min(int(source.z / length), self.num_periods-1)
+                group = sources.setdefault(period, [])
+                if source not in group:
+                    group.append(source)
+        return sources
+
+    def add_monitor(self, axes="xz", sources=None, mesh_z=None, z_range=None, location=None,
+                    components=None, exempt=True, *, grid_z=None):
+        """Register a plane or volume. Coordinates and locations are in micrometers."""
+        axes = "".join(sorted(axes))
+        if axes not in ("xy", "xz", "yz", "xyz"):
+            raise ValueError("Use xy, xz, yz or xyz")
+        if not self.layers:
+            raise ValueError("Add layers before registering monitors")
+        solver = self.layers[0].mode_solver
+        x, y = np.asarray(solver.after_x), np.asarray(solver.after_y)
+        total = self._get_total_length() * self.num_periods
+        if axes == "xy":
+            grid_z = [0. if location is None else location]
+            location = grid_z[0]
+        elif grid_z is None:
+            count = self.mesh_z if mesh_z is None else mesh_z
+            grid_z = np.linspace(0, total, count*self.num_periods, endpoint=False)
+        z = np.asarray(grid_z, dtype=float)
+        if z_range is not None:
+            z = z[(z >= z_range[0]-1e-13) & (z <= z_range[1]+1e-13)]
+        if (z.ndim != 1 or not len(z) or not np.isfinite(z).all() or z.min() < 0
+                or z.max() > total+1e-12 or np.any(np.diff(z) <= 0)):
+            raise ValueError("Need increasing monitor positions within the device")
+        available = ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "n"]
+        components = available if components is None else list(components)
+        if not components or not set(components).issubset(available):
+            raise ValueError(f"Select components from {available}")
+        shape = dict(x=len(x), y=len(y), z=len(z))
+        dimensions = (len(components), *(shape[axis] for axis in axes))
+        monitor = Monitor(axes, dimensions, components, z_range, x, y, z, location,
+                          sources=list(sources or []), total_length=total)
+        self.monitors.append(monitor)
+        self.network = None
+        return monitor
+
+    def field_propagate(self, left_coeffs=None, right_coeffs=None):
+        """Each distinct excitation gets one suffix sweep and one forward pass."""
+        computed = {}
+        self.field_passes = 0
+        for monitor in self.monitors + self.custom_monitors:
+            if not np.isclose(monitor.total_length, self._get_total_length()*self.num_periods):
+                raise ValueError("Device length changed. Recreate monitors after reset(False)")
+            left = left_coeffs
+            if left is None:
+                left = [] if monitor.sources or (right_coeffs is not None and len(right_coeffs)) else [1]
+            l = coefficients(left, self.network.left_ports)
+            r = coefficients(right_coeffs, self.network.right_ports)
+            monitor.left_source, monitor.right_source = bool(np.any(l)), bool(np.any(r))
+            tag = tuple((src.z, src.k, tuple(src.mode_coeffs)) for src in monitor.sources)
+            if tag not in computed:
+                computed[tag] = amplitudes(self, monitor.sources,
+                                           coefficients(l,self.full_network.left_ports),
+                                           coefficients(r,self.full_network.right_ports))
+                self.field_passes += 1
+            fill(monitor, computed[tag])
+
+    def draw(self, z_range=None, mesh_z=200, plot_sources=True, plot_xy_sources=True):
+        """Draw the sampled index without solving for modes."""
+        sources = [s for group in self.get_sources().values() for s in group] if plot_sources else []
+        old = self.network
+        mon = self.add_monitor("xz", components=["n"], z_range=z_range, mesh_z=mesh_z, sources=sources)
+        self.monitors.pop()
+        self.network = old
+        if plot_xy_sources:
+            mon.xy_monitors = [m for m in self.monitors if m.axes == "xy"]
+        boundaries = np.cumsum([l.length for l in self.layers]*self.num_periods)
+        for i, z in enumerate(mon.grid_z):
+            j = np.searchsorted(boundaries, z, side="right") % len(self.layers)
+            n = self.layers[j].mode_solver.n
+            mon.field[0,:,i] = n[:, len(mon.grid_y)//2]
+        return mon.visualize(component="n", show_xy_monitors=plot_xy_sources)

@@ -75,3 +75,16 @@ def test_rectangle_placement_and_sampling(smooth):
 def test_public_imports():
     import emepy
     assert all(getattr(emepy, name) is not None for name in emepy.__all__)
+
+
+def test_magnetic_reconstruction_without_ann_weights():
+    from emepy.reconstruction import compute_other_fields
+    x,y = np.linspace(0,2.5,16), np.linspace(0,2.5,18)
+    f = np.sin(np.pi*x[:,None]/2.5)*np.sin(np.pi*y/2.5)
+    m = Mode(x=x,y=y,wl=1.55,neff=2.,Hx=0j*f,Hy=f+0j)
+    eps = lambda a,b: np.full((len(a),len(b)),4.)
+    compute_other_fields(m,eps,eps)
+    m.normalize()
+    np.testing.assert_allclose(m.x,-m.x[::-1],atol=1e-14)
+    assert m.inner_product(m).real == pytest.approx(1)
+    assert all(a.shape==(16,18) and np.all(np.isfinite(a)) for a in m.get_fields())
