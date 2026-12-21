@@ -1,2 +1,4 @@
+include validation/bridge*.py validation/design_search.py
+recursive-include docs *.md
 include requirements*.txt pytest.ini README.md LICENSE
 recursive-include tests *.py *.json *.npz *.csv
