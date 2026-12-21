@@ -1,4 +1,5 @@
 import numpy as np
+from scipy.integrate import trapezoid
 from matplotlib import pyplot as plt
 import pickle
 import random
@@ -296,7 +297,7 @@ class Mode1D(EigenMode):
 
         cross = Ex * Hy - Ey * Hx
 
-        return np.trapz(cross, np.real(mode1.x))
+        return trapezoid(cross, np.real(mode1.x))
 
     def get_confined_power(self, num_pixels: int = None) -> float:
         """Takes in a mode and returns the percentage of power confined in the core
@@ -513,7 +514,7 @@ class Mode(EigenMode):
 
         cross = Ex * Hy - Ey * Hx
 
-        return np.trapz(np.trapz(cross, np.real(mode1.x)), np.real(mode1.y))
+        return trapezoid(trapezoid(cross, np.real(mode1.x)), np.real(mode1.y))
 
     def get_confined_power(self, num_pixels: int = None) -> float:
         """Takes in a mode and returns the percentage of power confined in the core
@@ -596,7 +597,7 @@ class Mode(EigenMode):
         plt.ylabel("y (µm)")
 
     def integrate(self, field):
-        return np.trapz(np.trapz(field, np.real(self.x)), np.real(self.y))
+        return trapezoid(trapezoid(field, np.real(self.x)), np.real(self.y))
 
     def TE_polarization_fraction(self):
         """Returns the fraction of power in the TE polarization"""

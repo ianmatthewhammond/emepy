@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "emepy"
+dynamic = ["version"]
+description = "Eigenmode Expansion Python"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ian Hammond", email = "ihammond@byu.edu" }]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2",
+    "scipy>=1.13",
+    "matplotlib>=3.8.4",
+    "shapely>=2",
+    "tqdm",
+    "ElectroMagneticPython>=3.0.2,<4",
+    # Simphony 0.7 removed the Model and Subcircuit classes used by emepy.models.
+    "simphony>=0.6.1,<0.7",
+]
+
+[project.urls]
+Repository = "https://github.com/BYUCamachoLab/emepy"
+Documentation = "https://emepy.readthedocs.io"
+
+[project.optional-dependencies]
+ann = ["torch", "scikit-learn"]
+mpi = ["mpi4py"]
+tidy3d = ["tidy3d"]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["emepy"]
+
+[tool.setuptools.dynamic]
+version = { attr = "emepy._version.__version__" }

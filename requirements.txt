@@ -1,8 +1,2 @@
-matplotlib
-numpy
-simphony
-tdqm
-ElectroMagneticPythonGpu
-shapely
-sympy
-tidy3d-beta
+# Dependencies are declared in pyproject.toml.
+.

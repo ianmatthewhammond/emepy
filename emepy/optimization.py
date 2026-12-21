@@ -3,6 +3,7 @@ from emepy.geometries import Geometry, DynamicPolygon
 from emepy.source import Source
 from emepy.monitors import Monitor
 import numpy as np
+from scipy.integrate import trapezoid
 from matplotlib import pyplot as plt
 
 
@@ -255,7 +256,7 @@ class Optimization(object):
     def overlap(self, E1x, E1y, H1x, H1y, E2x, E2y, H2x, H2y, x, y):
         term1 = np.conj(E1x) * H2y - np.conj(E1y) * H2x
         term2 = E2x * np.conj(H1y) - E2y * np.conj(H1x)
-        return np.trapz(np.trapz((term1 + term2), x), y)
+        return trapezoid(trapezoid((term1 + term2), x), y)
 
     def objective_gradient(self, monitor: "Monitor"):
         """Computes the objective function gradient to the sources for the adjoint formulation"""
