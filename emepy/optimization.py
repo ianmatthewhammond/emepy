@@ -4,16 +4,15 @@ from emepy.source import Source
 from emepy.monitors import Monitor
 import numpy as np
 from scipy.integrate import trapezoid
-from matplotlib import pyplot as plt
 
 
 class Optimization(object):
     """Optimizatoin objects store geometries and can manipulate design regions. Essentially, they form the methods needed for running shape optimizations"""
 
-    def __init__(self, eme: "EME", geometries: list = [], mesh_z: int = 100) -> None:
+    def __init__(self, eme: "EME", geometries: list = None, mesh_z: int = 100) -> None:
         """Creates an instance of Optimization for running shape optimization"""
         self.eme = eme
-        self.geometries = geometries
+        self.geometries = [] if geometries is None else geometries
         self.mesh_z = mesh_z
         self.start()
 
@@ -44,7 +43,7 @@ class Optimization(object):
         """Returns the design region associated with all design geometries in the optimization in a readable form (a tuple in the form (x,z) or (x,y,z)"""
         design = self.get_design()
         if not len(design):
-            return [], [] if dimensions == 2 else [], [], []
+            return ([], []) if dimensions == 2 else ([], [], [])
         elif dimensions == 2:
             x, z = (design[::2], design[1::2])
             return x, z
@@ -84,7 +83,8 @@ class Optimization(object):
     def start(self) -> None:
         """Initializes the EME"""
         layers = [layer for geometry in self.geometries for layer in geometry]
-        self.eme.reset(parallel=self.eme.parallel, configure_parallel=False)
+        self.eme.reset(full_reset=False)
+        self.eme.layers = []
         self.eme.add_layers(*layers)
 
     def update_eme(self) -> None:
@@ -97,12 +97,14 @@ class Optimization(object):
             if isinstance(geometry, DynamicPolygon):
                 return geometry.get_n(grid_x, grid_y, grid_z - grid_z[0])
 
-    def gradient(self, grid_x: "np.ndarray", grid_y, grid_z: "np.ndarray", dp=1e-10) -> "np.ndarray":
+    def gradient(self, grid_x: "np.ndarray", grid_y, grid_z: "np.ndarray", dp=1e-5) -> "np.ndarray":
 
         """Computes the gradient A_u using a finite difference"""
 
         # Get initial design
-        design = self.get_design()
+        design = list(self.get_design())
+        if not np.isfinite(dp) or dp <= 0:
+            raise ValueError("dp must be positive")
 
         # Final jacobian setup
         jacobian = np.zeros(
@@ -112,26 +114,17 @@ class Optimization(object):
         # Get gradients
         for i, d in enumerate(design):
 
-            # Step up
-            design[i] = d + dp
-            self.set_design(design)
-
-            # Compute up A
-            A_up = self.get_n(grid_x, grid_y, grid_z) ** 2
-
-            # Step down
-            design[i] = d - 2 * dp
-            self.set_design(design)
-
-            # Compute down A
-            A_down = self.get_n(grid_x, grid_y, grid_z) ** 2
-
-            # Compute gradient
-            gradient = (A_up - A_down) / (2 * dp)
-
-            # Revert step
-            design[i] = d + dp
-            self.set_design(design)
+            try:
+                design[i] = d + dp
+                self.set_design(design)
+                A_up = self.get_n(grid_x, grid_y, grid_z) ** 2
+                design[i] = d - dp
+                self.set_design(design)
+                A_down = self.get_n(grid_x, grid_y, grid_z) ** 2
+                gradient = (A_up - A_down) / (2 * dp)
+            finally:
+                design[i] = d
+                self.set_design(design)
 
             # Assign gradient
             jacobian[0, 0, :, :, :, i] = gradient
@@ -160,19 +153,12 @@ class Optimization(object):
         # Find where monitor should be in range of only the design region
         z_start, z_end = self.get_design_region()
 
-        # Create forward source and monitor
-        source = Source(z=0.2500001, mode_coeffs=[1], k=1)  # Hard coded
-        forward_monitor = self.eme.add_monitor(axes="xyz", mesh_z=self.mesh_z, sources=[source])
-
-        # FOM monitor
-        source = Source(z=0.25, mode_coeffs=[1], k=1)  # Hard coded
-        fom_monitor = self.eme.add_monitor(axes="xy", location=2.75, sources=[source])
-
-        # Adjoint source and monitor
-        source = Source(z=2.75, mode_coeffs=[1], k=-1)
-        adjoint_monitor = self.eme.add_monitor(axes="xyz", mesh_z=self.mesh_z, sources=[source])
-
-        # Run eme
+        # Use the actual exterior ports. The two field monitors are diagnostic.
+        forward_monitor = self.eme.add_monitor(axes="xyz", mesh_z=self.mesh_z)
+        fom_monitor = self.eme.add_monitor(axes="xy", location=self.eme._get_total_length()*self.eme.num_periods)
+        adjoint_monitor = self.eme.add_monitor(
+            axes="xyz", mesh_z=self.mesh_z, sources=self.set_adjoint_sources(1.)
+        )
         self.eme.propagate()
 
         # Get near results
@@ -256,127 +242,95 @@ class Optimization(object):
     def overlap(self, E1x, E1y, H1x, H1y, E2x, E2y, H2x, H2y, x, y):
         term1 = np.conj(E1x) * H2y - np.conj(E1y) * H2x
         term2 = E2x * np.conj(H1y) - E2y * np.conj(H1x)
-        return trapezoid(trapezoid((term1 + term2), x), y)
+        return trapezoid(trapezoid(term1 + term2, y, axis=1), x, axis=0)
 
     def objective_gradient(self, monitor: "Monitor"):
-        """Computes the objective function gradient to the sources for the adjoint formulation"""
+        """Return forward fundamental amplitude and power at an output xy plane.
 
-        # Compute power in end
-        x, y, Ex = monitor.get_array(component="Ex")
-        _, _, Ey = monitor.get_array(component="Ey")
-        _, _, Hx = monitor.get_array(component="Hx")
-        _, _, Hy = monitor.get_array(component="Hy")
+        The amplitude equals the Wirtinger derivative of power with respect
+        to its conjugate. Fit every forward and backward field on this plane
+        so numerical cross overlaps do not contaminate the port readout.
+        """
+        from .scattering import traces, _weights
 
-        # Reference mode
-        if self.eme.am_master():
-            reference_mode = self.eme.activated_layers[0][-1].modes[0]
-            r_Ex = reference_mode.Ex
-            r_Ey = reference_mode.Ey
-            r_Hx = reference_mode.Hx
-            r_Hy = reference_mode.Hy
-            norm = np.sqrt(np.abs(self.overlap(r_Ex, r_Ey, r_Hx, r_Hy, r_Ex, r_Ey, r_Hx, r_Hy, x, y)))
-            r_Ex = r_Ex / norm
-            r_Ey = r_Ey / norm
-            r_Hx = r_Hx / norm
-            r_Hy = r_Hy / norm
-
-            # Compute overlap
-            overlap = self.overlap(Ex, Ey, Hx, Hy, r_Ex, r_Ey, r_Hx, r_Hy, x, y)
-        else:
-            overlap = 0
-
-        # Compute autogradient
-        f_x = 2 * np.pi * self.eme.wavelength * (np.conj(overlap))
-        power = np.abs(overlap) ** 2
-
-        return f_x, power
+        if monitor.axes != "xy":
+            raise ValueError("Expected an xy plane in the output layer")
+        x, y, ex = monitor.get_array(component="Ex")
+        ey, hx, hy = [monitor.get_array(component=name)[2] for name in ("Ey", "Hx", "Hy")]
+        modes = self.eme.activated_layers[0][-1].modes
+        if not np.array_equal(x, modes[0].x) or not np.array_equal(y, modes[0].y):
+            raise ValueError("Expected the output mode grid")
+        e, h = traces(modes)
+        w = np.sqrt(np.outer(_weights(x), _weights(y)))
+        rhs = np.concatenate([(w * field).ravel() for field in (ex, ey, hy, -hx)])
+        basis = np.block([[e, e], [h, -h]])
+        coefficients, _, rank, _ = np.linalg.lstsq(basis, rhs, rcond=1e-11)
+        if rank < basis.shape[1]:
+            raise ValueError("Ambiguous output mode decomposition")
+        return coefficients[0], abs(coefficients[0]) ** 2
 
     def set_adjoint_sources(self, f_x: complex = 0 + 0j):
-        """Computes and places the adjoint sources for use in the adjoint formulation"""
-        return [Source(z=2.75, mode_coeffs=[f_x], k=-1)]
+        """Legacy diagnostic excitation at the exterior of the final layer."""
+        return [Source(z=self.eme._get_total_length()*self.eme.num_periods, mode_coeffs=[f_x], k=-1)]
 
     def adjoint_run(self, sources: list):
-        """Performs the adjoint run for use in the adjoint formulation"""
+        """Scale the diagnostic reverse field without rescaling the cached result."""
+        from copy import deepcopy
+        x, y, z, field, monitor = deepcopy(self.adjoint_results)
+        factor = sources[0].mode_coeffs[0]
+        field *= factor
+        monitor.field[:-1] *= factor
+        return x, y, z, field, monitor
 
-        a_grid_x, a_grid_y, a_grid_z, a_field, adjoint_monitor = self.adjoint_results
-        a_field *= sources[0].mode_coeffs[0]
-        adjoint_monitor.field[:-1] *= sources[0].mode_coeffs[0]
-        return a_grid_x, a_grid_y, a_grid_z, a_field, adjoint_monitor
+    def _port_differences(self, design, coordinates, dp, volume):
+        """Reference for an arbitrary EME geometry. Always restore the center."""
+        x = np.asarray(design)
+        if (x.shape != (len(self.get_design()),) or not np.isrealobj(x)
+                or not np.isfinite(x).all() or not np.isfinite(dp) or dp <= 0):
+            raise ValueError("Expected a finite design and a positive difference step")
+        x = x.astype(float)
 
-    def optimize(self, design: list, dp=1e-10) -> "np.ndarray":
-        """Runs a single step of shape optimization"""
+        def transmission(p):
+            self.set_design(p.tolist())
+            self.start()
+            s = self.eme.s_parameters()[0]
+            return float(abs(s[self.eme.network.left_ports, 0]) ** 2)
 
-        if self.eme.am_master():
-            print("Now performing an optimization...")
+        initial = list(self.get_design())
+        result = []
+        try:
+            for i in coordinates:
+                delta = np.zeros_like(x)
+                delta[i] = dp
+                result.append((transmission(x+delta)-transmission(x-delta))/(2*dp))
+            self.set_design(x.tolist())
+            self.start()
+            if volume:
+                monitor = self.eme.add_monitor(axes="xyz", mesh_z=self.mesh_z)
+            else:
+                monitor = self.eme.add_monitor(axes="xy", location=self.eme._get_total_length()*self.eme.num_periods)
+            self.eme.propagate()
+            port = self.eme.network.left_ports
+            value = float(abs(self.eme.network.s_params[0,port,0]) ** 2)
+            return value, np.array(result), monitor
+        except Exception:
+            self.set_design(initial)
+            self.start()
+            raise
 
-        # Update the design region
-        design = design if not isinstance(design, np.ndarray) else design.tolist()
-        self.set_design(design)
+    def optimize(self, design: list, dp=1e-5):
+        """Return fundamental |S21|², centered shape differences and a volume monitor.
 
-        # Compute the forward run
-        grid_x, grid_y, grid_z, X, monitor_forward, monitor_fom = self.forward_run()
+        Success leaves the requested design active. Failure restores the previous design.
+        Each design parameter costs two extra solves.
+        """
+        return self._port_differences(design, range(len(design)), dp, True)
 
-        if self.eme.am_master():
-            plt.figure()
-            monitor_forward.visualize(axes="xz")
-            plt.savefig("forward")
-
-        # Compute the partial gradient of the objective function f_x
-        f_x, fom = self.objective_gradient(monitor_fom)
-
-        # Calculate the adjoint sources
-        sources = self.set_adjoint_sources(f_x)
-
-        # Compute the adjoint run
-        grid_x, grid_y, grid_z, lamdagger, monitor_adjoint = self.adjoint_run(sources)
-
-        if self.eme.am_master():
-            plt.figure()
-            monitor_adjoint.visualize(axes="xz")
-            plt.savefig("adjoint")
-
-        # Compute the gradient of the constraint A_u
-        A_u = self.gradient(
-            grid_x, grid_y, grid_z, dp=dp
-        )  # A will need to be 3x3xthe rest to incorporate the right dimensions and cross dielectric etc.
-
-        # Calculate the full gradient of the objective function f_u
-        f_u = self.compute_final_gradient(lamdagger, A_u, X)
-
-        plt.figure()
-        self.plot_gradients(f_u, monitor_adjoint)
-        if self.eme.am_master():
-            plt.savefig("gradients")
-
-        # Return the gradient
-        return fom, f_u, monitor_forward
-
-    def compute_final_gradient(self, lamdagger: "np.ndarray", A_u: "np.ndarray", X: "np.ndarray"):
-        """Computes the final gradient using the adjoint formulation and loops to conserve memory"""
-
-        # Initialize final result
-        f_u = np.zeros(A_u.shape[-1], dtype=float)
-
-        # Reshape
-        lamdagger = np.transpose(np.conj(lamdagger))
-        A_u = A_u
-        X = X
-
-        # Loop through all params
-        for p in range(len(f_u)):
-            A_u_temp = A_u[..., p]
-
-            # Compute all 9 components of the matrix
-            A_u_x = np.zeros([3] + list(A_u.shape[2:-1]), dtype=complex)
-            for i, mi in enumerate(A_u_temp):
-                for j, mij in enumerate(mi):
-                    A_u_x[i] += mij * X[j]
-
-            # Compute lambda * A_u_x
-            for i in range(3):
-                f_u[p] += -2 * np.real(np.sum(A_u_x[i] * lamdagger[..., i].T))
-
-        return f_u
+    def compute_final_gradient(self, lamdagger, A_u, X):
+        """Retired because the sampled product gave wrong-sign gradients."""
+        raise NotImplementedError(
+            "The monitor product is not a valid EME derivative. Use optimize for centered differences."
+        )
 
     def draw(self) -> None:
         self.start()
@@ -385,6 +339,7 @@ class Optimization(object):
     def plot_gradients(self, gradients, monitor) -> None:
 
         # Get the gradients
+        from matplotlib import pyplot as plt
         design_x, design_z = self.get_design_readable()
         z_start, z_end = self.get_design_region()
         vertices_gradients = np.array([[z, x] for z, x in zip(gradients[1::2], gradients[::2])])
@@ -408,92 +363,16 @@ class Optimization(object):
         idx: list = None,
         design: list = None,
     ):
-        """
-        Estimate central difference gradients.
-
-        Parameters
-        ----------
-        num_gradients : int
-            number of gradients to estimate. Randomly sampled from parameters.
-        du : float
-            finite difference step size
-
-        Returns
-        -----------
-        fd_gradient : lists
-            [number of objective functions][number of gradients]
-
-        """
-
-        # Get the design
+        """Check selected x coordinates. idx contains zero-based vertex indices."""
         design = self.get_design() if design is None else design
-        if num_gradients > len(design):
-            raise ValueError(
-                "The requested number of gradients must be less than or equal to the total number of design parameters."
-            )
-
-        # cleanup
-        self.start()
-
-        # preallocate result vector
-        fd_gradient = []
-
-        # randomly choose indices to loop estimate
+        count = len(design) // 2
         if idx is None:
-            fd_gradient_idx = np.random.choice(
-                len(design) // 2,
-                num_gradients,
-                replace=False,
-            ) if rand is None else rand.choice(
-                len(design) // 2,
-                num_gradients,
-                replace=False,
-            )
-        else:
-            fd_gradient_idx = idx[:]
-
-        # loop over indices
-        for k in fd_gradient_idx:
-
-            # get current design region
-            b0 = np.ones(len(design))
-            b0[:] = design[:]
-
-            # assign new design vector
-            b0[k * 2] -= dp
-            self.set_design(b0)
-            self.start()
-
-            # FOM monitor
-            source = Source(z=0.25, mode_coeffs=[1], k=1)  # Hard coded
-            fom_monitor = self.eme.add_monitor(axes="xy", location=2.75, sources=[source])
-
-            # Adjoint source and monitor
-            self.eme.propagate()
-
-            # record final objective function value
-            _, fm = self.objective_gradient(fom_monitor)
-
-            # assign new design vector
-            b0[k * 2] += 2 * dp
-            self.set_design(b0)
-            self.start()
-
-            # propagate
-            source = Source(z=0.25, mode_coeffs=[1], k=1)  # Hard coded
-            fom_monitor = self.eme.add_monitor(axes="xy", location=2.75, sources=[source])
-            self.eme.propagate()
-
-            # record final objective function value
-            _, fp = self.objective_gradient(fom_monitor)
-
-            # revert design
-            b0[k * 2] -= dp
-            self.set_design(b0)
-
-            # derivative
-            # if self.eme.am_master():
-            #     print("end",fp, fm, dp, k, b0[k*2])
-            fd_gradient.append((fp - fm) / (2 * dp))
-
-        return fd_gradient, fd_gradient_idx, (fp + fm) / 2, fom_monitor
+            if not 1 <= num_gradients <= count:
+                raise ValueError("Invalid number of x coordinates")
+            idx = (np.random if rand is None else rand).choice(count, num_gradients, replace=False)
+        chosen = np.asarray(idx)
+        if (chosen.ndim != 1 or not len(chosen) or chosen.dtype.kind not in "iu"
+                or np.any(chosen < 0) or np.any(chosen >= count)):
+            raise ValueError("Invalid vertex indices")
+        value, grad, monitor = self._port_differences(design, 2*chosen.astype(int), dp, False)
+        return grad.tolist(), idx, value, monitor

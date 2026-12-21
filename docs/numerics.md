@@ -23,6 +23,12 @@ y, z, field = monitor.get_array("Hy")
 
 All positions, lengths and vacuum wavelengths use micrometers. With time dependence exp(−iωt), a forward wave acquires exp(+iβL). The first and last section faces are the reference planes. A periodic stack has one physical return join between adjacent cells and none after the last. The S array is ordered [frequency, outgoing, incoming] with the left modes followed by the right modes. Indices are zero based. One call handles one wavelength. A scalar frequency argument is accepted for compatibility only. Multiple values raise an exception.
 
+## Sweeps
+
+`emepy.sweeps.sweep` varies one of `lengths`, `periods` or `mode_counts` and reuses solved modes. Pass one row per point and one entry per layer, such as `sweep(device, lengths=[[a, b], ...])`.
+
+For wavelength sweeps pass a function that builds a fresh device at each wavelength to `emepy.sweeps.wavelength_sweep(factory, wavelengths)`. It keeps port modes in the same order and phase from point to point, and stops when two modes are too close to tell apart. Recreate monitors after a geometry or grid change.
+
 ## What is normalized
 
 The arrays index x first and y second. EMpy's H is on nodes. E is interpolated from cell centers to nodes with constant continuation at the outer half cells. The common quadrature uses trapezoidal weights in each direction. The edge treatment is approximate for box modes. Rectangular index profiles use area fractions to mix refractive index, then square it to obtain permittivity. Supply a new provider when changing geometry or dispersive material. Updating a stored scalar width after construction does not regenerate an index map.
