@@ -8,6 +8,10 @@ __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
+    "device": "Device Result",
+    "sections": "Block CrossSection PixelSection",
+    "vector": "Rectangle Vector",
+    "spectral": "Strip",
     "eme": "EME am_master",
     "mode": "EigenMode Mode Mode1D",
     "fd": "MSEMpy MSTidy3D ModeSolver ModeSolver1D",

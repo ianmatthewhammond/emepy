@@ -1,0 +1,112 @@
+import json
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from emepy import Block, CrossSection, Device, Rectangle, Vector
+
+pytestmark = pytest.mark.fast
+INDEX = dict(core=3.48, clad=1.44)
+
+
+def strip(width, x=0.0):
+    return CrossSection.strip(width, x=x, **INDEX)
+
+
+def taper(length, slices=8):
+    widths = .5 + .5 * (np.arange(slices) + .5) / slices
+    return Device([strip(.5), *map(strip, widths), strip(1.)], [length / slices] * slices)
+
+
+def test_blocks_cover_and_average():
+    section = CrossSection([Block((None, None), (None, -.11), 2.), Block((-.25, .25), (-.2, .11), 3.)], 1.)
+    x, y = np.linspace(-1, 1, 24), np.linspace(-.8, .6, 19)
+    n = section.average_index(x, y)
+    # Compare with a fine midpoint average of the same picture.
+    fine = 40
+    xs, ys = (np.concatenate([a + (np.arange(fine) + .5) / fine * (b - a) for a, b in zip(e, e[1:])]) for e in (x, y))
+    brute = np.where((abs(xs[:, None]) < .25) & (ys > -.2) & (ys < .11), 3., np.where(ys < -.11, 2., 1.))
+    np.testing.assert_allclose(n, brute.reshape(23, fine, 18, fine).mean(axis=(1, 3)), atol=.06)
+    np.testing.assert_allclose(n.min(), 1.)
+    pixels = section.pixels((2., 1.6))
+    assert pixels.epsilon.shape == (3, 4)
+    assert set(np.unique(pixels.epsilon)) == {1., 4., 9.}
+    assert CrossSection(**json.loads(json.dumps(section.data()))) == section
+
+
+def test_section_matches_rectangle():
+    model = Vector((5, 4), (1.6, 1.4), padding=.3, symmetry=False, **INDEX)
+    a = model.operators(Rectangle(.5, .22, .06, -.03))
+    np.testing.assert_allclose(a, model.operators(CrossSection.strip(.5, x=.06, y=-.03, **INDEX)), atol=1e-11)
+    with pytest.raises(ValueError, match="cladding"):
+        model.modes(CrossSection.strip(.5, core=3.48, clad=1.5))
+    with pytest.raises(ValueError, match="symmetric"):
+        replace(model, symmetry=(True, False)).modes(strip(.5, x=.1))
+
+
+def test_symmetry_on_one_axis():
+    shared = dict(box=(1.6, 1.4), padding=.3, **INDEX)
+    sections, lengths = [strip(.5, x=.1), strip(.6), strip(.5)], [.1]
+    full = Vector((6, 7), symmetry=False, **shared).solve(sections, lengths)
+    half = Vector((6, 4), symmetry=(False, True), **shared).solve(sections, lengths)
+    assert half.transmission == pytest.approx(full.transmission, abs=1e-9)
+
+
+def test_guided_modes_do_not_decay():
+    """A coarse basis used to lose 12% of the power over 40 µm."""
+    device = taper(40.)
+    model = Vector((8, 7), **INDEX)
+    raw = replace(model, lossless=False).solve(device.sections, device.lengths)
+    fixed = model.solve(device.sections, device.lengths)
+    assert raw.transmission < .9 < .98 < fixed.transmission <= 1.
+    assert fixed.layers[1].decay > 1e-5
+    assert replace(model, lossless=False).modes(.5).beta[0].imag != 0
+
+
+def test_reference_step_and_gap():
+    """Both references come from a finer basis with a different window."""
+    for device, reference in [
+        (Device([strip(.5), strip(1.)], []), .898),
+        (Device([strip(.46), strip(.54), strip(.46)], [.159]), .9965),
+    ]:
+        result = device.solve(excitation="te0")
+        assert result.converged
+        assert result.power() == pytest.approx(reference, abs=.005)
+        assert np.linalg.norm(result.s, 2) < 1.002
+
+
+def test_ports_json_and_methods():
+    device = Device(**json.loads(json.dumps(taper(2., 3).data())))
+    assert device == taper(2., 3)
+    vector = device.solve(excitation="te0")
+    with pytest.warns(RuntimeWarning, match="Port powers"):
+        modes = device.solve("modes", spacing=.05)
+    assert modes.ports == ("left@0", "right@0") and not modes.converged
+    assert abs(modes.power() - vector.power()) < modes.uncertainty
+    assert vector.neff[0] == pytest.approx(modes.neff[0], abs=.03)
+    json.dumps(vector.data(), allow_nan=False)
+
+
+def test_rib_with_two_claddings():
+    """Air above, oxide below. Compare two solvers that share only the geometry."""
+    rib = CrossSection([
+        Block((None, None), (0., None), 1.),
+        Block((None, None), (0., .09), 3.48),
+        Block((-.25, .25), (0., .22), 3.48),
+    ], 1.44)
+    device = Device([rib, rib], [])
+    with pytest.warns(RuntimeWarning):
+        exact = device.solve(max_size=700, densities=(5, 6.5))
+    modes = device.solve("modes", spacing=.02)
+    assert exact.neff[0] == pytest.approx(modes.neff[0], abs=.02)
+
+
+def test_stops_without_convergence():
+    with pytest.warns(RuntimeWarning, match="tolerance"):
+        result = taper(2., 2).solve(excitation="te0", densities=(3, 5), tolerance=1e-9)
+    assert not result.converged and result.uncertainty > 1e-9
+    with pytest.raises(ValueError, match="method"):
+        taper(2., 2).solve("magic")
+    with pytest.raises(ValueError, match="length"):
+        Device([strip(.5), strip(.5)], [1.])

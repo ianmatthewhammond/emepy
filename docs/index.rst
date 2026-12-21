@@ -8,6 +8,7 @@ Table of Contents
    :maxdepth: 2
 
    library
+   devices
    numerics
    examples
 
