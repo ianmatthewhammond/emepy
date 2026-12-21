@@ -190,6 +190,11 @@ class EME:
             self.build_network()
         return self.network.s_parameters(freqs)
 
+    def network_gradient(self, source=0, target=None):
+        """Return |S[target,source]|², layer length and component S derivatives."""
+        from .adjoint import network_gradient
+        return network_gradient(self, source, target)
+
     def to_simphony(self, *, sections=False, backend="fg"):
         """Export a single-wavelength Simphony component with leftN and rightN ports.
 
