@@ -9,6 +9,7 @@ Table of Contents
 
    library
    devices
+   graphs
    numerics
    examples
 

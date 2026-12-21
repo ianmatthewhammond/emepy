@@ -1,0 +1,245 @@
+import json
+import numpy as np
+import pytest
+from emepy.blocks import Network
+from emepy.graph import Graph, Operation, Ref, catalog, fold_periods, kinds
+from emepy.spectral import Strip
+from emepy.network import star
+
+pytestmark = pytest.mark.fast
+
+
+def recipe(n):
+    g = Graph({"left": "width", "right": "width", "length": "length"})
+    a = g.add("a", "strip_modes", "left", order=[5, 4])
+    b = g.add("b", "strip_modes", "right", order=[5, 4])
+    ab = g.add("ab", "interface", a, b)
+    ba = g.add("ba", "interface", b, a)
+    p = g.add("p", "propagate", b, "length")
+    q = g.add("q", "propagate", a, "length")
+    section = g.add("section", "star", ab, p)
+    returned = g.add("returned", "star", section, ba)
+    cell = g.add("cell", "star", returned, q)
+    whole = g.add("whole", "repeat", cell, count=n)
+    ports = g.add("out", "ports", whole)
+    g.add("transmission", "power", ports)
+    return g.output("out", "transmission")
+
+
+@pytest.mark.parametrize("periods", [1, 2, 5, 13])
+def test_numeric_graph(periods):
+    g = recipe(periods)
+    text = g.to_json()
+    r = Graph.from_json(text)
+    assert json.loads(text) == json.loads(r.to_json())
+    f = r.compile()
+    for length in [0.0, 0.159]:
+        got = f(left=0.46, right=0.54, length=length)
+        ref = Strip((5, 4)).solve(
+            [0.46] + [0.54, 0.46] * periods + [0.46], [length] * (2 * periods)
+        )
+        np.testing.assert_allclose(got["out"].s, ref.s, atol=1e-10)
+        assert got["transmission"] == pytest.approx(ref.transmission)
+
+
+def test_generic_network_and_basis_checks():
+    g = Graph({"a": "network", "b": "network"})
+    g.add("s", "star", "a", "b")
+    g.add("out", "ports", "s")
+    f = g.output("out").compile()
+    rng = np.random.default_rng(737)
+    a = Network(rng.normal(size=(3, 3)) * 0.1, 1, 2)
+    b = Network(rng.normal(size=(5, 5)) * 0.1, 2, 3)
+    res = f(a=a, b=b)["out"]
+    np.testing.assert_allclose(res.s, star(a.s, b.s, 2))
+    with pytest.raises(ValueError, match="bases"):
+        f(a=b, b=a)
+    with pytest.raises(ValueError, match="incompatible"):
+        f(a=Network(a.s, 1, 4), b=b)
+    g = Graph({"w": "width"})
+    g.add("a", "strip_modes", "w", order=[4, 4])
+    g.add("b", "strip_modes", "w", order=[4, 4], wavelength=1.53)
+    g.add("s", "interface", "a", "b")
+    with pytest.raises(ValueError, match="trace spaces"):
+        g.output("s").run(w=0.5)
+    g = Graph({"s": "network"})
+    g.add("rep", "repeat", "s", count=3)
+    with pytest.raises(ValueError, match="bases"):
+        g.output("rep").run(s=a)
+
+
+def test_loop_and_custom_types():
+    step = Graph({"state": "field", "coefficient": "coefficient"})
+    step.add("updated", "update", "state", "coefficient")
+    step.output("updated")
+    ops = {"update": Operation(("field", "coefficient"), "field", lambda x, c: x * c + 1)}
+    for n in (0, 1, 8):
+        g = Graph({"x": "field", "c": "coefficient"})
+        g.add("y", "loop", "x", "c", body=step, count=n)
+        h = Graph.from_json(g.output("y").to_json())
+        assert h.run(ops, x=0, c=2) == {"y": 2**n - 1}
+        with pytest.raises(ValueError, match="Unregistered"):
+            h.compile()
+        with pytest.raises(TypeError, match="state type"):
+            h.compile({"update": Operation(("field", "coefficient"), "other", lambda x, c: x * c)})
+    outer = Graph({"u": "field", "scale": "coefficient"})
+    outer.add("v", "subgraph", "u", "scale")
+    assert outer.output("v").run({"subgraph": h.operation(ops)}, u=0, scale=2)["v"] == 255
+
+
+def test_bad_recipes_are_rejected_before_execution():
+    calls = []
+    g = Graph({"left": "width", "right": "width"})
+    g.add("s", "spy", "left")
+    g.add("bad", "propagate", "s", "right")
+    with pytest.raises(TypeError, match="expected"):
+        g.output("bad").run(
+            {"spy": Operation(("width",), "modes", lambda x: calls.append(x))}, left=0.4, right=0.5
+        )
+    assert not calls
+    for name in ("left", "s"):
+        with pytest.raises(ValueError, match="Duplicate"):
+            g.add(name, "strip_modes", "left")
+    with pytest.raises(ValueError, match="edge"):
+        g.add("x", "strip_modes", "x")
+    with pytest.raises(ValueError, match="count"):
+        g.add("x", "repeat", "s", count=0)
+    with pytest.raises(ValueError, match="schema"):
+        Graph.from_json('{"schema":0}')
+    with pytest.raises(ValueError, match="scalar"):
+        recipe(2).run(left=0.4, right=0.5, length=np.nan)
+    with pytest.raises(ValueError, match="inputs"):
+        recipe(1).run()
+
+
+def test_fold_periods_preserves_taps_and_operation_counts():
+    g = Graph({"cell": "network", "a": "network"})
+    state = "cell"
+    for i in range(2, 17):
+        state = g.add(f"n{i}", "star", state, "cell")
+    g.add("device", "star", "n16", "a")
+    g.output("n3", "device")
+    optimized = fold_periods(g)
+    assert [(n.name, n.op) for n in optimized.nodes] == [
+        ("n3", "repeat"),
+        ("n16", "repeat"),
+        ("device", "star"),
+    ]
+    data = dict(
+        cell=Network(np.array([[0.1, 0.4], [0.8, 0.2]]), 1, 1),
+        a=Network(np.array([[0.1, 0.5], [0.7, 0.2]]), 1, 1),
+    )
+    for key, res in g.run(**data).items():
+        np.testing.assert_allclose(optimized.run(**data)[key].s, res.s, atol=1e-10)
+
+
+def test_every_block_is_described():
+    blocks = catalog()
+    known = set(kinds())
+    json.dumps(blocks, allow_nan=False)
+    for name, entry in blocks.items():
+        assert entry["summary"], name
+        for option, info in entry["options"].items():
+            assert info["help"], (name, option)
+            assert info.get("required") or "default" in info
+        if "..." not in entry["inputs"]:
+            assert {k for i in entry["inputs"] for k in i.split("|")} | {entry["output"]} <= known, name
+    assert set(catalog(accepts="guided")) == {"guided_interface", "propagate"}
+    assert "solve" in catalog(produces="result")
+
+
+def cell(modes, interface, source, **options):
+    """One recipe shape. Only the solver blocks differ."""
+    g = Graph({"left": "width", "right": "width", "gap": "length", "wl": "wavelength"})
+    for side in ("left", "right"):
+        ref = side
+        if source == "section":
+            ref = g.add(f"{side}_section", "strip", side, core=3.48, clad=1.44)
+        g.add(f"{side}_modes", modes, ref, wavelength=Ref("wl"), **options)
+    g.add("enter", interface, "left_modes", "right_modes")
+    g.add("middle", "propagate", "right_modes", "gap")
+    g.add("leave", interface, "right_modes", "left_modes")
+    g.add("half", "star", "enter", "middle")
+    g.add("whole", "star", "half", "leave")
+    g.add("open", "ports", "whole")
+    g.add("T", "power", "open")
+    g.add("checks", "audit", "open")
+    return Graph.from_json(g.output("T", "checks").to_json())
+
+
+def test_three_solvers_from_one_recipe():
+    at = dict(left=.46, right=.54, gap=.159, wl=1.55)
+    solvers = [
+        cell("strip_modes", "interface", "width", order=[8, 7], core=3.48, clad=1.44),
+        cell("vector_modes", "interface", "section", order=[8, 7], symmetry=[True, True]),
+        cell("fd_modes", "guided_interface", "section", box=[2.0, 1.4], spacing=.05),
+    ]
+    results = [g.run(**at) for g in solvers]
+    for r in results:
+        assert r["T"] == pytest.approx(.9965, abs=.006)
+        assert r["checks"]["max_gain"] < 1.002
+        assert r["checks"]["reciprocity_error"] < 1e-6
+
+
+def test_sweep_and_gradient_reuse_fixed_work():
+    body = cell("strip_modes", "interface", "width", order=[5, 4], core=3.48, clad=1.44)
+    body.output("T")
+    g = Graph({"left": "width", "right": "width", "gap": "length", "wl": "wavelength"})
+    g.add("curve", "sweep", "left", "right", "wl", body=body, over="gap", values=[.1, .15, .2])
+    g.add("slope", "gradient", "left", "right", "gap", "wl", body=body, wrt=["right", "gap"], step=1e-4)
+    g = Graph.from_json(g.output("curve", "slope").to_json())
+    at = dict(left=.46, right=.6, gap=.15, wl=1.55)
+    out = g.run(**at)
+    direct = [body.run(**{**at, "gap": v})["T"] for v in (.1, .15, .2)]
+    np.testing.assert_allclose(out["curve"]["T"], direct, rtol=1e-12)
+    from emepy.spectral import sensitivity
+    exact = sensitivity(Strip((5, 4), core=3.48, clad=1.44), [.46, .6, .46], [.15])
+    assert out["slope"]["T"] == pytest.approx(exact.value)
+    np.testing.assert_allclose([out["slope"]["right"], out["slope"]["gap"]], [exact.widths[0], exact.lengths[0]], atol=1e-6)
+
+    calls = []
+    count = {"seen": Operation(("width",), "width", lambda w: calls.append(w) or w)}
+    inner = Graph({"w": "width", "L": "length"})
+    inner.add("seen", "seen", "w")
+    inner.add("m", "strip_modes", "seen", order=[4, 4])
+    inner.add("p", "propagate", "m", "L")
+    inner.output("p")
+    outer = Graph({"w": "width"})
+    outer.output(outer.add("s", "sweep", "w", body=inner, over="L", values=[0., .1, .2, .3]))
+    outer.run(count, w=.5)
+    assert len(calls) == 1
+
+
+def test_device_blocks_from_plain_data():
+    g = Graph({"wl": "wavelength", "narrow": "width", "wide": "width", "L": "length"})
+    g.add("si", "material", "wl", name="si")
+    g.add("ox", "material", "wl", name="sio2")
+    options = dict(core=Ref("si"), clad=Ref("ox"), wavelength=Ref("wl"), slices=2)
+    g.add("up", "taper", "narrow", "wide", "L", **options)
+    g.add("down", "mirror", "up")
+    g.add("both", "join", "up", "down")
+    g.add("solved", "solve", "both", excitation="te0", tolerance=.02)
+    g.add("T", "result_power", "solved")
+    g.add("quality", "uncertainty", "solved")
+    g = Graph.from_json(g.output("both", "T", "quality").to_json())
+    out = g.run(wl=1.55, narrow=.46, wide=.54, L=.3)
+    assert out["both"].sections == out["both"].sections[::-1] and len(out["both"].lengths) == 4
+    assert .98 < out["T"] <= 1.002 and out["quality"]["converged"]
+    solve = Graph({"d": "device"})
+    solve.output(solve.add("r", "solve", "d", excitation="te0", tolerance=.02))
+    result = solve.run(d=json.loads(json.dumps(out["both"].data())))["r"]
+    assert result.power() == pytest.approx(out["T"])
+
+
+def test_errors_name_the_problem():
+    g = Graph({"w": "width"})
+    g.output(g.add("m", "strip_modes", "w", resolution=3))
+    with pytest.raises(TypeError, match="Options of strip_modes"):
+        g.compile()
+    g = Graph({"w": "width"})
+    g.output(g.add("m", "strip_modes", "w"))
+    with pytest.raises(ValueError) as error:
+        g.run(w=5.)
+    assert "graph node m (strip_modes)" in "".join(error.value.__notes__)
+    with pytest.raises(ValueError, match="forward edge"):
+        g.add("n", "strip_modes", "w", wavelength=Ref("later"))
