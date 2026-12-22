@@ -5,6 +5,7 @@ import numpy as np
 
 def _windows(axis, edges, sine):
     out = np.stack([axis.interval(a, b, sine)[0] for a, b in zip(edges, edges[1:])])
+    out = out.astype(np.result_type(out, *axis.sides[sine]))
     # Material at the edge of the window continues through the absorber. It
     # would otherwise end there, and a slab would reflect light.
     for side, (cell, edge) in enumerate(((0, edges[0]), (-1, edges[-1]))):
