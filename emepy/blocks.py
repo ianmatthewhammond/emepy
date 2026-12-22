@@ -25,11 +25,19 @@ class Network:
 
 @dataclass(frozen=True)
 class Channels:
-    """The lowest modes of a lead, which only connect to an equal lead."""
+    """The lowest modes of a lead, which only connect to the same modes of an equal lead.
 
-    count: int
+    symmetry says on which axes the solve kept only even modes.
+    """
+
+    neff: tuple
     section: CrossSection
     wavelength: float
+    symmetry: tuple = (False, False)
+
+    @property
+    def count(self):
+        return len(self.neff)
 
 
 @dataclass(frozen=True)
@@ -77,8 +85,11 @@ def _match(a, b):
     if isinstance(a, Channels) and isinstance(b, Channels):
         if a.wavelength != b.wavelength:
             raise ValueError(f"Cannot connect devices solved at {a.wavelength} and {b.wavelength} µm")
-        if a != b:
+        if a.section != b.section or a.count != b.count:
             raise ValueError("The leads that meet must have equal cross-sections and numbers of modes")
+        # An even solve skips modes, so mode 1 can mean different modes on each side.
+        if (a.count > 1 and a.symmetry != b.symmetry) or np.max(np.abs(np.subtract(a.neff, b.neff))) > 0.05:
+            raise ValueError("The two solves kept different modes of the lead. Use the same excitation on both")
         return
     if isinstance(a, Channels) != isinstance(b, Channels):
         raise ValueError("A solved device only connects to another solved device")
@@ -149,9 +160,11 @@ for _name, _summary, _positive in (
     ("power", "Fraction of the incident power", False),
 ):
     register_kind(_name, _summary, _number(_name, positive=_positive), scalar=True)
-register_kind("section", "Cross-section, or the plain data from CrossSection.data()", _instance(CrossSection),
+_SECTION = '{"blocks": [{"x": [low, high], "y": [low, high], "index": n}, ...], "background": n}'
+register_kind("section", f"Cross-section. As data {_SECTION}, in µm. null is no limit and later blocks cover earlier ones", _instance(CrossSection),
               _from_data(CrossSection))
-register_kind("device", "Sections with lengths, or the plain data from Device.data()", _instance(Device),
+register_kind("device", 'Sections along z. As data {"sections": [section, ...], "lengths": [...], "wavelength": 1.55}. '
+              "The first and last section are leads and get no length", _instance(Device),
               _from_data(Device))
 register_kind("result", "Solved device with its uncertainty", _instance(Result))
 register_kind("modes", "Complete set of modes of one section, including decaying ones", _check_modes)
@@ -220,7 +233,9 @@ def _result_network(result, *, modes_per_side=1):
     if type(count) is not int or not 1 <= count <= min(left, right):
         raise ValueError(f"modes_per_side must be between 1 and {min(left, right)}")
     keep = np.r_[:count, left + np.arange(count)]
-    sides = [Channels(count, lead.centered(), result.wavelength) for lead in result.leads]
+    neff = np.split(np.real(result.neff), [left])
+    sides = [Channels(tuple(map(float, n[:count])), lead.centered(), result.wavelength, tuple(result.symmetry))
+             for lead, n in zip(result.leads, neff)]
     return Network(result.s[np.ix_(keep, keep)], *sides)
 
 

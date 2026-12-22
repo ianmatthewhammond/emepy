@@ -19,7 +19,7 @@ g.output("T", "quality")
 print(g.run(narrow=0.5, wide=1.0, length=10.0, wl=1.55))
 ```
 
-`Ref` feeds an option from another value. Here the material indices follow the wavelength. In JSON it reads `{"$ref": "si"}`.
+`Ref` feeds an option from another value. Here the material indices follow the wavelength. If a graph has a wavelength, every block that needs one must be given it. In JSON it reads `{"$ref": "si"}`.
 
 Ports have the same names everywhere: `left@0` is the lowest mode on the left. `power` reads a solved device or a circuit and goes from `left@0` to `right@0` unless told otherwise.
 
@@ -46,11 +46,11 @@ catalog(produces="modes")  # every mode solver with a complete basis
 
 `strip_modes` and `vector_modes` return complete mode sets that `interface` matches exactly. `fd_modes` returns a few modes, and `guided_interface` has to approximate the rest of the light. A graph that connects them the wrong way fails when it is compiled.
 
-Two sections share an edge only if they read the same modes node. Otherwise put an interface between them. Solved devices connect with `cascade` only if they were solved at the same wavelength and the leads that meet are equal.
+Two sections share an edge only if they read the same modes node. Otherwise put an interface between them. Solved devices connect with `cascade` only if they were solved at the same wavelength and the leads that meet are equal. Keep every mode that carries light at the joint with `modes_per_side`.
 
 ## Sweeps and gradients
 
-`sweep` and `finite_difference_gradient` take a graph as their `body`. Nodes that do not depend on the varied input run once.
+`sweep` and `finite_difference_gradient` take a graph as their `body`. Nodes that do not depend on the varied input run once in a sweep, and once for each varied input in a gradient.
 
 ```python
 g = Graph({"w": "width"})
@@ -77,7 +77,7 @@ JSON holds only the recipe. It names blocks and never contains code, so a recipe
 
 Recipes keep loading when a block or option is renamed, with a `DeprecationWarning` that gives the new name. For your own blocks, call `emepy.graph.rename(old, new, {"old_option": "new_option"})`. A recipe from a newer EMEPy is refused with a clear error.
 
-A recipe stores only the options you set. `graph.pinned()` returns the same recipe with every default written out, so a later change of defaults cannot alter it.
+A recipe stores only the options you set. `graph.pinned()` returns the same recipe with its defaults written out, so a later change of defaults cannot alter it. Options without a set value, such as the built-in materials, stay unset.
 
 ## Repeated cells
 

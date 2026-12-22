@@ -252,11 +252,11 @@ def test_errors_name_the_problem():
         g.add("n", "strip_modes", "w", wavelength=Ref("later"))
 
 
-def solved(wavelength=1.55, width=.5):
+def solved(wavelength=1.55, width=.5, neff=(2.5, 1.9, 2.5), symmetry=(False, False)):
     """A result with two modes on the left and one on the right."""
     leads = tuple(CrossSection.strip(w, .22, core=3.48, clad=1.44) for w in (width, .5))
-    s = np.array([[0, .1, .9], [.1, 0, .2], [.9, .2, 0]])
-    return Result(s, ["left@0", "left@1", "right@0"], wavelength, "vector", True, 0., np.ones(3), leads=leads)
+    s, neff = np.array([[0, .1, .9], [.1, 0, .2], [.9, .2, 0]]), np.array(neff)
+    return Result(s, ["left@0", "left@1", "right@0"], wavelength, "vector", True, 0., neff, leads=leads, symmetry=symmetry)
 
 
 def test_every_level_uses_the_same_port_names():
@@ -286,6 +286,30 @@ def test_solved_devices_connect_only_where_they_match():
         g.run(a=solved(), b=solved(1.53))
     with pytest.raises(ValueError, match="equal cross-sections"):
         g.run(a=solved(), b=solved(width=.6))
+    # A symmetric and a general solve share mode 0, unless it is a different mode.
+    assert g.run(a=solved(), b=solved(symmetry=(True, True)))["both"].s.shape == (2, 2)
+    with pytest.raises(ValueError, match="different modes"):
+        g.run(a=solved(), b=solved(neff=(1.9, 1.7, 2.5)))
+
+
+def test_cascade_of_solved_devices_keeps_the_interference():
+    """TE0 and TE1 both arrive at the joint, from devices with different windows."""
+    index = dict(core=3.48, clad=1.44)
+    first = Device([CrossSection.strip(1., x=.3, **index)] + [CrossSection.strip(1., **index)] * 2, [1.5])
+    for side in (1, -1):
+        second = Device([CrossSection.strip(w, x=x, **index) for w, x in
+                         ((1., 0.), (1., 0.), (1.6, .3 * side), (1., .3))], [1., .3])
+        whole = Device(first.sections[:-1] + second.sections[1:], first.lengths + second.lengths)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            a, b, c = (d.solve(excitation="te0", densities=(4, 5), tolerance=.05) for d in (first, second, whole))
+        g = Graph({"a": "result", "b": "result"})
+        g.add("na", "result_network", "a", modes_per_side=3)
+        g.add("nb", "result_network", "b", modes_per_side=3)
+        g.add("n", "cascade", "na", "nb")
+        g.output(g.add("p", "ports", "n"))
+        found = g.run(a=a, b=b)["p"].s
+        np.testing.assert_allclose(abs(found[3:5, :2]) ** 2, abs(c.s[3:5, :2]) ** 2, atol=.08)
 
 
 def test_options_are_checked_before_running():
@@ -300,6 +324,12 @@ def test_options_are_checked_before_running():
     g.output(g.add("n", "strip", "w", core=Ref("w")))
     with pytest.raises(TypeError, match="kind index"):
         g.compile()
+    g = Graph({"w": "width", "wl": "wavelength"})
+    g.output(g.add("n", "strip_modes", "w"))
+    with pytest.raises(TypeError, match="ignores the wavelength"):
+        g.compile()
+    with pytest.raises(ValueError, match="whole value"):
+        build("strip_modes", "width", box=[{"$ref": "i0"}, 2.])
 
 
 # Written by the first version of the block names. Keep it unchanged.
