@@ -246,21 +246,28 @@ def _fringes(new, old):
     return worst
 
 
-def _one_step_further(new, old):
-    """S-matrix if every guided index moves again by its last change.
+def _other_beats(new, old):
+    """S-matrices with the guided indices moved apart and together.
 
-    Beating between modes makes power swing with length. Two runs on either side
-    of a maximum agree, although the phase between the modes still moves.
+    Beating between modes makes power swing with length. Two runs near a maximum
+    can agree although the phase between the modes still moves. Each index moves
+    by its last change again, and neighboring ones by another quarter of the
+    largest change in opposite directions. In a coupler, up to 44% of a change
+    was found to be a change of the difference.
     """
     from .spectral import cascade
 
-    moved = {}
-    for a, b in zip(new.layers, old.layers):
-        if id(a) not in moved:
-            n, beta = min(a.count, b.count), a.beta.copy()
-            beta[:n] += beta[:n] - b.beta[:n]
-            moved[id(a)] = replace(a, beta=beta)
-    return cascade([moved[id(a)] for a in new.layers], new.lengths).s
+    out = []
+    for sign in (1, -1):
+        moved = {}
+        for a, b in zip(new.layers, old.layers):
+            if id(a) not in moved:
+                n, beta = min(a.count, b.count), a.beta.copy()
+                step = (a.beta[:n] - b.beta[:n]).real
+                beta[:n] += step + sign * np.max(abs(step), initial=0.0) / 4 * (-1.0) ** np.arange(n)
+                moved[id(a)] = replace(a, beta=beta)
+        out.append(cascade([moved[id(a)] for a in new.layers], new.lengths).s)
+    return out
 
 
 def _mismatch(new, old):
@@ -364,7 +371,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         note["gain"] = max(0.0, float(np.linalg.norm(new.solution.s, 2) ** 2 - 1))
         worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
         if worst <= tolerance and max(layer.count for layer in new.solution.layers) > 1:
-            note["beating"] = _change(new.to_ports(_one_step_further(new.solution, old.solution)), new.s)
+            others = _other_beats(new.solution, old.solution)
+            note["beating"] = max(_change(new.to_ports(s), new.s) for s in others)
             worst = max(worst, note["beating"])
         return worst
 

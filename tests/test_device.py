@@ -204,18 +204,15 @@ def test_weak_guides_get_a_wide_window():
     assert result.converged and result.neff[0] == pytest.approx(1.4416, abs=.001)
 
 
-def test_beating_past_a_maximum_is_not_converged():
-    """A jog excites two modes. Their phase moves with resolution while power sits near an extremum."""
-    from emepy.device import _one_step_further
+def test_beating_modes_need_settled_phases():
+    """A jog excites two modes, whose phase still moves between two coarse runs."""
+    from emepy.device import _other_beats
 
     sections = [strip(1., .15), strip(1.), strip(1., .15)]
     a, b = (Vector((2 * n, n), (2.4, 1.4), symmetry=(False, True), **INDEX).solve(sections, [12.]) for n in (4, 5))
-    s = _one_step_further(b, a)
-    layer = b.layers[1]
-    phase = (layer.beta[:2] - a.layers[1].beta[:2]).real * 12.
-    assert abs(phase[0] - phase[1]) > .05
-    assert np.max(abs(abs(s) ** 2 - abs(b.s) ** 2)) > .01
-    np.testing.assert_allclose(_one_step_further(b, b), b.s, atol=1e-10)
+    assert max(np.max(abs(abs(s) ** 2 - abs(b.s) ** 2)) for s in _other_beats(b, a)) > .05
+    for s in _other_beats(b, b):
+        np.testing.assert_allclose(s, b.s, atol=1e-10)
 
 
 def test_a_turning_point_is_not_convergence():
