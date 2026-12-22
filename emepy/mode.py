@@ -6,6 +6,20 @@ from copy import deepcopy
 from typing import Callable
 
 
+def lower_left_lobe(x, y, field):
+    """Flat index of a sample in the lower left lobe of a mode.
+
+    Modes have no natural sign. Taking it from the largest sample is ambiguous
+    when two lobes are equally strong. A place on the waveguide gives the same
+    sign for every grid and window.
+    """
+    x, y = (np.asarray(v, float) for v in (x, y))
+    if field.shape != (len(x), len(y)):
+        x, y = (np.linspace(v[0], v[-1], n) for v, n in zip((x, y), field.shape))
+    order = x[:, None] + 0.37 * y
+    return np.argmin(np.where(np.abs(field) >= 0.5 * np.max(np.abs(field)), order, np.inf))
+
+
 class EigenMode(object):
     """Virtual class representing an eigenmode"""
 
@@ -546,10 +560,10 @@ class Mode(EigenMode):
         return ratio
 
     def zero_phase(self) -> None:
-        """Choose the largest transverse magnetic sample to be real and positive."""
+        """Make the lower left lobe of the transverse magnetic field real and positive."""
 
         field = max((self.Hy, self.Hx), key=lambda f: np.max(np.abs(f)))
-        self *= np.exp(-1j * np.angle(field.flat[np.argmax(np.abs(field))]))
+        self *= np.exp(-1j * np.angle(field.flat[lower_left_lobe(self.x, self.y, field)]))
 
     def plot_material(self) -> None:
         """Plots the index of refraction profile"""

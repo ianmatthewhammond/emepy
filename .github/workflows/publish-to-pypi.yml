@@ -16,6 +16,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install build
+      - name: Check that the tag matches the version
+        run: |
+          version=$(python -c "exec(open('emepy/_version.py').read()); print(__version__)")
+          test "v$version" = "$GITHUB_REF_NAME"
       - run: python -m build
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
