@@ -239,6 +239,11 @@ def test_device_blocks_from_plain_data():
 
 
 def test_errors_name_the_problem():
+    g = Graph({"d": "device"})
+    g.output(g.add("r", "reverse_device", "d"))
+    for wrong in ({"sections": 3}, {"sections": [{"blocks": ["x"], "background": 1.44}] * 2, "lengths": []}):
+        with pytest.raises(ValueError, match="data of a Device"):
+            g.run(d=wrong)
     g = Graph({"w": "width"})
     g.output(g.add("m", "strip_modes", "w", resolution=3))
     with pytest.raises(TypeError, match="Options of strip_modes"):

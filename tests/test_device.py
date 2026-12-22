@@ -219,8 +219,8 @@ def test_a_turning_point_is_not_convergence():
     """The loss of this tip passes a minimum, so two runs agree on 0.79. The answer is near 0.84."""
     device = Device([strip(.25), strip(.2)], [])
     with pytest.warns(RuntimeWarning, match="uncertain"):
-        result = device.solve(excitation="te0", densities=(5.75, 6.5), tolerance=.01, margin=2., max_size=700)
-    assert result.history[1]["change"] < .01 and not result.converged
+        result = device.solve(excitation="te0", densities=(5.75, 6.5), tolerance=.015, margin=2., max_size=700)
+    assert result.history[1]["change"] < .015 and not result.converged
 
 
 def test_waves_with_a_slightly_negative_decay_stay_forward():
@@ -250,3 +250,13 @@ def test_slabs_continue_past_the_window():
     n, k, d = slab_index(np.array([-1., 0., .22, 1.]), [1.44**2, 3.48**2, 1.44**2], 1.55), 2 * np.pi / 1.55, .22
     inside, outside = k * np.sqrt(3.48**2 - n**2), k * np.sqrt(n**2 - 1.44**2)
     assert np.tan(inside * d / 2) == pytest.approx(outside / inside, rel=.01)
+
+
+def test_radiated_light_does_not_come_back():
+    """With a weaker absorber this grating moved by 0.006 with the window, and looked converged at 0.960."""
+    def bar(width):
+        return CrossSection.strip(width, .478, core=2.4, clad=1.44)
+
+    device = Device([bar(1.0555)] + [bar(1.1822), bar(1.0555)] * 24 + [bar(1.0555)], [.2867] * 48)
+    powers = [device.solve(excitation="te0", densities=(5,), margin=m).power() for m in (.5, .75, 1.)]
+    assert max(powers) - min(powers) < .0025
