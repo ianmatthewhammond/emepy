@@ -247,7 +247,8 @@ class _Frame:
         top = [int(np.ceil(density * (b + 2 * padding))) for b in box]
         order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
         background = sections[0].background
-        return Vector(order=order, box=box, padding=padding, symmetry=even, height=self.core[1],
+        # A weaker absorber reflects light that a grating or a step radiates.
+        return Vector(order=order, box=box, padding=padding, stretch=4.0, symmetry=even, height=self.core[1],
                       wavelength=self.device.wavelength, core=background, clad=background)
 
 
