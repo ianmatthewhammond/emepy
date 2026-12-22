@@ -396,7 +396,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
     if best is None:
         raise ValueError(f"No usable solution. Last problem: {history[-1].get('error')}. A weakly guiding or thin "
                          "core needs a larger margin, and a large window needs a larger max_size")
-    if previous is not None and not tested:
+    if previous is not None and not tested and len(densities) > 1:
         # The densities ran out first. The window still needs a test.
         last = [h for h in history if "size" in h][-1]
         wide = widen(last["density"], 1.5 * last["margin"])
