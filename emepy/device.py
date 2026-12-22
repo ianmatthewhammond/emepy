@@ -14,8 +14,12 @@ class Result:
     """Scattering matrix with an estimate of how far to trust it.
 
     s[out, in] uses the ports in order. Mode amplitudes are power normalized,
-    so power(out, in) is a fraction of the incident power. uncertainty is the
-    largest change of any such power in the last accuracy checks.
+    so power(out, in) is a fraction of the incident power.
+
+    uncertainty is the largest change of any such power in the last refinements
+    for the vector method. For the fd_modes method it is an estimate of the power
+    outside the retained modes, which no refinement has confirmed. converged is
+    therefore only ever true for the vector method.
     """
 
     s: np.ndarray
@@ -28,8 +32,12 @@ class Result:
     history: list = field(default_factory=list)
 
     @property
-    def converged(self):
+    def within_tolerance(self):
         return bool(self.uncertainty <= self.tolerance)
+
+    @property
+    def converged(self):
+        return self.method == "vector" and self.within_tolerance
 
     def power(self, out="right@0", source="left@0"):
         return float(abs(self.s[self.ports.index(out), self.ports.index(source)]) ** 2)
@@ -101,15 +109,15 @@ class Device:
         the port powers settle. "modes" uses a few finite difference modes. It
         is faster on wide sections, and approximates light those modes miss.
         """
-        solvers = {"vector": _solve_vector, "modes": _solve_modes}
+        solvers = {"vector": _solve_vector, "fd_modes": _solve_modes}
         if method not in solvers:
             raise ValueError(f"Choose a method from {sorted(solvers)}")
         if not 0 < tolerance < 1:
             raise ValueError("tolerance is a fraction of the incident power")
         result = solvers[method](self, tolerance, **options)
-        if not result.converged:
+        if not result.within_tolerance:
             warnings.warn(
-                f"Port powers still change by {result.uncertainty:.2g}, above the tolerance of "
+                f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
                 f"{tolerance:.2g}. See Result.history.",
                 RuntimeWarning, stacklevel=2,
             )
@@ -246,6 +254,7 @@ def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, cl
     counts = eme.network.left_ports, eme.network.right_ports
     ends = eme.activated_layers[0][0], eme.activated_layers[0][-1]
     neff = [np.real([m.neff for m in end.modes[:n]]) for end, n in zip(ends, counts)]
-    gap = 1.0 if eme.power_uncertainty is None else eme.power_uncertainty
-    note = dict(num_modes=num_modes, grid=[len(x), len(y)], seconds=round(perf_counter() - start, 3), change=gap)
-    return Result(s, _ports(*counts), device.wavelength, "modes", gap, tolerance, np.concatenate(neff), [note])
+    gap = float(np.max(eme.missing_light))
+    note = dict(num_modes=num_modes, grid=[len(x), len(y)], seconds=round(perf_counter() - start, 3),
+                missing_light=gap)
+    return Result(s, _ports(*counts), device.wavelength, "fd_modes", gap, tolerance, np.concatenate(neff), [note])
