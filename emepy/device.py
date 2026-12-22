@@ -1,6 +1,6 @@
 """One description of a device, solved to a requested accuracy."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 import warnings
 
@@ -183,6 +183,23 @@ def _fringes(new, old):
     return worst
 
 
+def _one_step_further(new, old):
+    """S-matrix if every guided index moves again by its last change.
+
+    Beating between modes makes power swing with length. Two runs on either side
+    of a maximum agree, although the phase between the modes still moves.
+    """
+    from .spectral import cascade
+
+    moved = {}
+    for a, b in zip(new.layers, old.layers):
+        if id(a) not in moved:
+            n, beta = min(a.count, b.count), a.beta.copy()
+            beta[:n] += beta[:n] - b.beta[:n]
+            moved[id(a)] = replace(a, beta=beta)
+    return cascade([moved[id(a)] for a in new.layers], new.lengths).s
+
+
 def _mismatch(new, old):
     """Change in the loss at junctions, judged by how far the fields reach.
 
@@ -265,7 +282,11 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         note["fringes"] = _fringes(new, old)
         note["mismatch"] = _mismatch(new, old)
         note["gain"] = max(0.0, float(np.linalg.norm(new.s, 2) ** 2 - 1))
-        return max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
+        worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
+        if worst <= tolerance and max(layer.count for layer in new.layers) > 1:
+            note["beating"] = _change(_one_step_further(new, old), new.s)
+            worst = max(worst, note["beating"])
+        return worst
 
     def widen(density, margin):
         """A run that only tests or enlarges the window. None if it is not possible."""

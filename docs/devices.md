@@ -47,6 +47,7 @@ For the vector method, each step to a finer basis or a wider window records in `
 |---|---|
 | `change` | Largest change in any port power |
 | `fringes` | How far reflections could move power, given how much the effective indices still change. Two coarse runs can agree because both miss a stop band |
+| `beating` | How far power would move between ports if the indices of several guided modes changed once more |
 | `mismatch` | Change in junction loss expected from how far the fields reach outside the core |
 | `gain` | Power created, which a lossless device cannot do |
 
