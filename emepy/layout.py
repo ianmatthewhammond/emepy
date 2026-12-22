@@ -1,8 +1,9 @@
 """Turn a gdsfactory component into an EMEPy device.
 
 The layout x axis becomes the propagation direction, layout y becomes the
-transverse x axis, and the layer stack height becomes y. gdsfactory is only
-imported when a component is read.
+transverse x axis, and the layer stack height becomes y. A bend is cut across
+its own middle line instead. gdsfactory is only imported when a component is
+read.
 """
 
 from dataclasses import dataclass, replace
@@ -11,6 +12,7 @@ import warnings
 
 import numpy as np
 
+from .centerline import Curve, from_points, trace
 from .device import Device, Port, Result
 from .sections import Block, CrossSection
 
@@ -53,23 +55,39 @@ class Layout:
     wavelength: float
     sidewall_steps: int = 3
     port_modes: int = 1
+    curve: Curve | None = None  # the path of a bend. x is then the length along it
 
     def section(self, x, *, only=None):
         """Cross-section at x, or the waveguide around one lateral position."""
         import shapely
 
         blocks = list(self.cladding)
-        ymin, ymax = -1e6, 1e6
-        line = shapely.LineString([(x, ymin), (x, ymax)])
+        if self.curve is None:
+            reach = 1e6
+            origin, across = np.array([x, 0.0]), np.array([0.0, 1.0])
+        else:
+            # Farther out the line can meet another part of the same bend.
+            reach = 3.0
+            origin, heading = self.curve.at(x)
+            across = np.array([-np.sin(heading), np.cos(heading)])
+        line = shapely.LineString([origin - reach * across, origin + reach * across])
         for level in sorted(self.levels, key=lambda v: -v.order):
-            spans = [tuple(sorted((part.bounds[1], part.bounds[3]))) for part in level.cut(line)]
+            spans = [
+                tuple(np.sort((shapely.get_coordinates(part)[[0, -1]] - origin) @ across).tolist())
+                for part in level.cut(line)
+            ]
             for lo, hi in sorted(spans):
                 if only is not None and not lo - 1e-3 <= only <= hi + 1e-3:
                     continue
-                blocks.extend(self._extrude(level, round(lo, 6), round(hi, 6)))
+                if self.curve is not None:
+                    # The drawing grid moves both walls by about 1 nm from slice
+                    # to slice. Equal sections are solved only once.
+                    middle, width = 0.002 * round((lo + hi) / 0.004), round(hi - lo, 3)
+                    lo, hi = middle - width / 2, middle + width / 2
+                blocks.extend(self._extrude(level, round(lo, 6), round(hi, 6), reach))
         return CrossSection(tuple(blocks), self.background)
 
-    def _extrude(self, level, lo, hi):
+    def _extrude(self, level, lo, hi, reach):
         tilt = np.tan(np.radians(level.sidewall_angle))
         steps = self.sidewall_steps if tilt else 1
         edges = np.linspace(level.zmin, level.zmax, steps + 1)
@@ -77,7 +95,9 @@ class Layout:
         for z0, z1 in zip(edges, edges[1:]):
             inset = tilt * ((z0 + z1) / 2 - reference)
             if hi - lo > 2 * inset + 1e-6:
-                yield Block((lo + inset, hi - inset), (float(z0), float(z1)), level.index)
+                # A layer that leaves the cut line has no edge there.
+                span = (None if lo < 1e-3 - reach else lo + inset, None if hi > reach - 1e-3 else hi - inset)
+                yield Block(span, (float(z0), float(z1)), level.index)
 
     def _cuts(self):
         """Positions where the outline jumps, turns or reverses, which must fall between slices.
@@ -91,21 +111,35 @@ class Layout:
                 for ring in (polygon.exterior, *polygon.interiors):
                     p = np.asarray(ring.coords)
                     flat = (abs(np.diff(p[:, 0])) < 1e-6) & (abs(np.diff(p[:, 1])) > 1e-3)
-                    jumps.update(np.round(p[:-1][flat, 0], 6).tolist())
+                    if self.curve is None:
+                        jumps.update(np.round(p[:-1][flat, 0], 6).tolist())
                     # Ignore steps of the drawing grid.
                     q = np.asarray(ring.simplify(0.005).coords)[:-1]
                     before, after = q - np.roll(q, 1, axis=0), np.roll(q, -1, axis=0) - q
                     turn = np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0],
                                       np.sum(before * after, axis=1))
-                    corner = (abs(turn) > np.radians(15)) | np.any(before * after < 0, axis=1)
-                    jumps.update(np.round(q[corner, 0], 6).tolist())
+                    corner = abs(turn) > np.radians(15)
+                    if self.curve is None:
+                        corner |= np.any(before * after < 0, axis=1)
+                    jumps.update(np.round(self._along(q[corner]), 6).tolist())
+        if self.curve is not None:
+            jumps.update(np.round(self.curve.jumps(), 6).tolist())
         start, end = self.span
         return [start, *sorted(v for v in jumps if start + 1e-6 < v < end - 1e-6), end]
+
+    def _along(self, points):
+        """Position of points along the layout."""
+        if self.curve is None:
+            return points[:, 0]
+        distance = np.hypot(*(points[:, None] - self.curve.points).transpose(2, 0, 1))
+        return self.curve.s[np.argmin(distance, axis=1)] if len(points) else np.zeros(0)
 
     def _stepped(self):
         """Whether all edges run along or across x, so that slices are exact."""
         import shapely
 
+        if self.curve is not None:
+            return False
         for level in self.levels:
             for polygon in getattr(level.geometry, "geoms", [level.geometry]):
                 for ring in (polygon.exterior, *polygon.interiors):
@@ -124,13 +158,17 @@ class Layout:
             count = int(np.ceil((b - a) / slice_length - 1e-9))
             for i in range(count):
                 section = self.section(a + (b - a) * (i + 0.5) / count)
+                if self.curve is not None:
+                    left, right = (a + (b - a) * (i + v) / count for v in (0, 1))
+                    section = section.bent(self.curve.curvature(left, right), axis=0.0)
                 if sections and sections[-1] == section:
                     lengths[-1] += (b - a) / count
                 else:
                     sections.append(section)
                     lengths.append((b - a) / count)
         start, end = self.span
-        nudge = 1e-4
+        # A cut across a bend is never quite parallel to the end of the guide.
+        nudge = 1e-4 if self.curve is None else 0.01
         leads = [self.section(start + nudge), self.section(end - nudge)]
         ports = [
             Port(name, side, self.section(start + nudge if side == "left" else end - nudge, only=y), self.port_modes)
@@ -198,8 +236,14 @@ def _index(material, wavelength, indices):
 
 
 def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None, ports=None, port_modes=1,
-                   sidewall_steps=3, ignore=(), clearance=0.8):
-    """Read a component whose optical ports face west and east.
+                   sidewall_steps=3, ignore=(), clearance=0.8, path=None):
+    """Read a component whose optical ports face west and east, or a single waveguide that bends.
+
+    A component with two ports is followed along its middle if the ports do not
+    lie on one straight line. path gives that line exactly, as a gdsfactory Path
+    or a list of points from the first port to the second. Without it, the line
+    is read from the outline, which smooths sudden changes in curvature over
+    about half a micrometer.
 
     indices maps material names to an index or a function of wavelength, and
     overrides the active PDK. Drawn layers farther than clearance above or
@@ -215,19 +259,26 @@ def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None
     stack = get_layer_stack() if layer_stack is None else layer_stack
     optical = [p for p in component.ports if p.port_type == "optical" and (ports is None or p.name in ports)]
     turned = [p.name for p in optical if round(p.orientation) % 360 not in (0, 180)]
-    if turned:
-        raise ValueError(f"Ports {turned} do not face west or east. EME needs one propagation axis, without bends")
-    sides = {side: [p for p in optical if round(p.orientation) % 360 == angle] for side, angle in
-             (("left", 180), ("right", 0))}
+    bends = len(optical) == 2 and (path is not None or turned or _bent(*optical))
+    if turned and not bends:
+        raise ValueError(f"Ports {turned} do not face west or east. With more than two ports EME needs one "
+                         "propagation axis. Solve bends as components of their own")
+    if path is not None and not bends:
+        raise ValueError("A path needs a component with two optical ports")
+    if bends:
+        sides = dict(left=optical[:1], right=optical[1:])
+    else:
+        sides = {side: [p for p in optical if round(p.orientation) % 360 == angle] for side, angle in
+                 (("left", 180), ("right", 0))}
     if not all(sides.values()):
         raise ValueError("Need at least one optical port facing west and one facing east")
-    span = []
-    for side, group in sides.items():
+    span = [] if not bends else None
+    for side, group in sides.items() if not bends else ():
         x = [p.center[0] for p in group]
         if max(x) - min(x) > 1e-3:
             raise ValueError(f"The {side} ports are not at the same x position")
         span.append(float(x[0]))
-    if span[1] <= span[0]:
+    if not bends and span[1] <= span[0]:
         raise ValueError("The west-facing ports must be left of the east-facing ports")
 
     everywhere = _wafer_layers()
@@ -266,11 +317,54 @@ def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None
     background = max(index for *_, index in regions)
     blocks = [Block((None, None), (lo, hi), index) for lo, hi, index in regions if index != background]
 
-    found = tuple((p.name, side, float(p.center[1]), float(p.width)) for side in ("left", "right") for p in sides[side])
-    layout = Layout(tuple(kept), tuple(blocks), background, found, tuple(span), wavelength, sidewall_steps, port_modes)
+    curve = None
+    if bends:
+        curve = _follow(guiding[0][1] if len(guiding) == 1 else _widest(guiding, optical), optical, path)
+        span = [0.0, curve.length]
+    found = tuple((p.name, side, 0.0 if bends else float(p.center[1]), float(p.width))
+                  for side in ("left", "right") for p in sides[side])
+    layout = Layout(tuple(kept), tuple(blocks), background, found, tuple(span), wavelength, sidewall_steps, port_modes,
+                    curve)
     if skipped:
         warnings.warn(f"Left out layers far from the waveguide: {skipped}", stacklevel=2)
     return layout
+
+
+def _bent(first, second):
+    """Whether light has to turn on its way between two ports that face west or east."""
+    if (round(first.orientation) - round(second.orientation)) % 360 != 180:
+        return True
+    if first.width != second.width:
+        return False
+    return abs(first.center[1] - second.center[1]) > 1e-3
+
+
+def _widest(levels, ports):
+    """The drawn layer that contains both ports."""
+    import shapely
+
+    ends = [shapely.Point(p.center) for p in ports]
+    holding = [v[1] for v in levels if all(v[1].distance(e) < 2e-3 for e in ends)]
+    if not holding:
+        raise ValueError("No single layer connects the two ports")
+    return min(holding, key=lambda g: g.area)
+
+
+def _follow(outline, ports, path):
+    first, second = ports
+    start = np.radians(first.orientation + 180)
+    start = np.arctan2(np.sin(start), np.cos(start))
+    end = np.radians(second.orientation)
+    if path is None:
+        return trace(outline, (first.center, start), (second.center, end), max(first.width, second.width))
+    points = np.asarray(getattr(path, "points", path), float)
+    if np.hypot(*(points[0] - second.center)) < np.hypot(*(points[0] - first.center)):
+        points = points[::-1]
+    for point, port in ((points[0], first), (points[-1], second)):
+        if np.hypot(*(point - port.center)) > 0.01:
+            raise ValueError(f"The path must run from port to port. It misses {port.name} by "
+                             f"{np.hypot(*(point - port.center)):.3g} µm")
+    return from_points(points, start, end)
 
 
 def _claddings(layers, bottom, top, clearance, index):

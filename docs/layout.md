@@ -16,7 +16,16 @@ Install gdsfactory with `pip install 'emepy[layout]'`. Without `layer_stack` the
 
 ## What can be read
 
-Any component whose optical ports all face west or east, with each side's ports at one x position. That includes tapers, ribs, couplers, S-bends with small angles and multimode interferometers. Components with ports in other directions, such as bends and crossings, are rejected.
+Any component whose optical ports all face west or east, with each side's ports at one x position. That includes tapers, ribs, couplers and multimode interferometers.
+
+A single waveguide with two ports can also bend, as in `bend_euler`, `bend_circular` and `bend_s`. It is cut across its middle line. That line is read from the outline, which smooths sudden changes in curvature over about half a micrometer. Give it exactly with `path`:
+
+```python
+bend = gf.components.bend_circular(radius=5)
+layout = from_component(bend, path=gf.path.arc(radius=5, angle=90))
+```
+
+Crossings, ring couplers and other components that combine bends with more than two ports are rejected.
 
 | Layout feature | Treatment |
 |---|---|
@@ -27,7 +36,7 @@ Any component whose optical ports all face west or east, with each side's ports 
 | Layers far from the waveguide | Left out beyond `clearance`, with a warning |
 | Lossy materials, biased layers | Rejected |
 
-Slicing replaces a slanted wall with steps. This is a poor model for S-bends with large angles, because the wavefront stays perpendicular to x.
+Slicing replaces a slanted wall with steps. In a component with more than two ports, S-bends are sliced this way too. That is a poor model for large angles, because the wavefront stays perpendicular to x.
 
 ## Ports
 

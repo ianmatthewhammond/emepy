@@ -122,13 +122,51 @@ def test_several_modes_per_port_start_at_the_fundamental():
 
 
 @pytest.mark.parametrize("name, message", [
-    ("bend_euler", "do not face west or east"),
     ("crossing", "do not face west or east"),
     ("grating_coupler_elliptical", "one facing"),
 ])
 def test_unsupported_components_explain_why(name, message):
     with pytest.raises(ValueError, match=message):
         from_component(getattr(gf.components, name)(), indices=INDICES)
+
+
+def test_bends_follow_their_middle_line():
+    """The curve read from the outline agrees with the exact path, for both hands and both ends."""
+    free = dict(allow_min_radius_violation=True)
+    bend = gf.components.bend_euler(radius=5, **free)
+    exact = from_component(bend, vertical(), indices=INDICES, path=gf.path.euler(radius=5, angle=90, p=.5, use_eff=True))
+    traced = from_component(bend, vertical(), indices=INDICES)
+    for layout in (exact, traced):
+        device = layout.device(.5)
+        assert sum(device.lengths) == pytest.approx(exact.curve.length, abs=2e-3)
+        turned = sum(s.curvature * v for s, v in zip(device.sections[1:-1], device.lengths))
+        assert np.degrees(turned) == pytest.approx(90, abs=1)
+        widths = {round(b.x[1] - b.x[0], 3) for s in device.sections for b in s.blocks}
+        assert widths <= {.499, .5, .501}
+    a, b = ([s.curvature for s in v.device(1.).sections] for v in (exact, traced))
+    np.testing.assert_allclose(a, b, atol=.012)
+    # The second port of a right turn sees a left turn.
+    down = gf.Component()
+    ref = down << bend
+    ref.dmirror_y()
+    down.add_ports(ref.ports)
+    assert min(s.curvature for s in from_component(down, vertical(), indices=INDICES).device().sections) < -.2
+    s_bend = from_component(gf.components.bend_s(size=(11, 1.8)), vertical(), indices=INDICES).device()
+    signs = [np.sign(s.curvature) for s in s_bend.sections if abs(s.curvature) > .02]
+    assert signs[0] == 1 and signs[-1] == -1
+    back = from_component(gf.components.bend_euler(radius=5, angle=180, **free), vertical(), indices=INDICES)
+    assert np.degrees(back.curve.heading[-1] - back.curve.heading[0]) == pytest.approx(180, abs=1)
+    with pytest.raises(ValueError, match="misses o2"):
+        from_component(bend, vertical(), indices=INDICES, path=[(0, 0), (5, 0)])
+
+
+def test_bend_loss_from_a_component():
+    bend = gf.components.bend_circular(radius=3, allow_min_radius_violation=True)
+    result = from_component(bend, vertical(), indices=INDICES, path=gf.path.arc(radius=3, angle=90)).solve(tolerance=.02)
+    from emepy import CrossSection, arc
+    guide = CrossSection.strip(.5, .22, core=INDICES["si"], clad=INDICES["sio2"])
+    known = arc(guide, 3.).solve(excitation="te0", port_modes=1, tolerance=.02)
+    assert result.converged and result.power("o2@0", "o1@0") == pytest.approx(known.power(), abs=.003)
 
 
 def test_lossy_or_unknown_materials():
