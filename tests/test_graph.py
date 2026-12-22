@@ -1,7 +1,10 @@
 import json
+import warnings
 import numpy as np
 import pytest
-from emepy.blocks import Network
+from emepy import graph as graphs
+from emepy.blocks import Network, Ports
+from emepy.device import CrossSection, Device, Result
 from emepy.graph import Graph, Operation, Ref, catalog, fold_periods, kinds
 from emepy.spectral import Strip
 from emepy.network import star
@@ -17,9 +20,9 @@ def recipe(n):
     ba = g.add("ba", "interface", b, a)
     p = g.add("p", "propagate", b, "length")
     q = g.add("q", "propagate", a, "length")
-    section = g.add("section", "star", ab, p)
-    returned = g.add("returned", "star", section, ba)
-    cell = g.add("cell", "star", returned, q)
+    section = g.add("section", "cascade", ab, p)
+    returned = g.add("returned", "cascade", section, ba)
+    cell = g.add("cell", "cascade", returned, q)
     whole = g.add("whole", "repeat", cell, count=n)
     ports = g.add("out", "ports", whole)
     g.add("transmission", "power", ports)
@@ -44,7 +47,7 @@ def test_numeric_graph(periods):
 
 def test_generic_network_and_basis_checks():
     g = Graph({"a": "network", "b": "network"})
-    g.add("s", "star", "a", "b")
+    g.add("s", "cascade", "a", "b")
     g.add("out", "ports", "s")
     f = g.output("out").compile()
     rng = np.random.default_rng(737)
@@ -116,14 +119,14 @@ def test_fold_periods_preserves_taps_and_operation_counts():
     g = Graph({"cell": "network", "a": "network"})
     state = "cell"
     for i in range(2, 17):
-        state = g.add(f"n{i}", "star", state, "cell")
-    g.add("device", "star", "n16", "a")
+        state = g.add(f"n{i}", "cascade", state, "cell")
+    g.add("device", "cascade", "n16", "a")
     g.output("n3", "device")
     optimized = fold_periods(g)
     assert [(n.name, n.op) for n in optimized.nodes] == [
         ("n3", "repeat"),
         ("n16", "repeat"),
-        ("device", "star"),
+        ("device", "cascade"),
     ]
     data = dict(
         cell=Network(np.array([[0.1, 0.4], [0.8, 0.2]]), 1, 1),
@@ -139,6 +142,7 @@ def test_every_block_is_described():
     json.dumps(blocks, allow_nan=False)
     for name, entry in blocks.items():
         assert entry["summary"], name
+        assert len(entry["input_names"]) == len(entry["inputs"]), name
         for option, info in entry["options"].items():
             assert info["help"], (name, option)
             assert info.get("required") or "default" in info
@@ -146,6 +150,9 @@ def test_every_block_is_described():
             assert {k for i in entry["inputs"] for k in i.split("|")} | {entry["output"]} <= known, name
     assert set(catalog(accepts="guided")) == {"guided_interface", "propagate"}
     assert "solve" in catalog(produces="result")
+    assert "strip" in catalog(accepts="index")
+    assert blocks["linear_strip_taper"]["input_names"] == ["left", "right", "length"]
+    assert blocks["solve"]["options"]["method"]["choices"] == ["vector", "fd_modes"]
 
 
 def cell(modes, interface, source, **options):
@@ -159,8 +166,8 @@ def cell(modes, interface, source, **options):
     g.add("enter", interface, "left_modes", "right_modes")
     g.add("middle", "propagate", "right_modes", "gap")
     g.add("leave", interface, "right_modes", "left_modes")
-    g.add("half", "star", "enter", "middle")
-    g.add("whole", "star", "half", "leave")
+    g.add("half", "cascade", "enter", "middle")
+    g.add("whole", "cascade", "half", "leave")
     g.add("open", "ports", "whole")
     g.add("T", "power", "open")
     g.add("checks", "audit", "open")
@@ -186,7 +193,7 @@ def test_sweep_and_gradient_reuse_fixed_work():
     body.output("T")
     g = Graph({"left": "width", "right": "width", "gap": "length", "wl": "wavelength"})
     g.add("curve", "sweep", "left", "right", "wl", body=body, over="gap", values=[.1, .15, .2])
-    g.add("slope", "gradient", "left", "right", "gap", "wl", body=body, wrt=["right", "gap"], step=1e-4)
+    g.add("slope", "finite_difference_gradient", "left", "right", "gap", "wl", body=body, wrt=["right", "gap"], step=1e-4)
     g = Graph.from_json(g.output("curve", "slope").to_json())
     at = dict(left=.46, right=.6, gap=.15, wl=1.55)
     out = g.run(**at)
@@ -194,8 +201,8 @@ def test_sweep_and_gradient_reuse_fixed_work():
     np.testing.assert_allclose(out["curve"]["T"], direct, rtol=1e-12)
     from emepy.spectral import sensitivity
     exact = sensitivity(Strip((5, 4), core=3.48, clad=1.44), [.46, .6, .46], [.15])
-    assert out["slope"]["T"] == pytest.approx(exact.value)
-    np.testing.assert_allclose([out["slope"]["right"], out["slope"]["gap"]], [exact.widths[0], exact.lengths[0]], atol=1e-6)
+    assert out["slope"]["value"] == pytest.approx(exact.value)
+    np.testing.assert_allclose([out["slope"]["slopes"][k] for k in ("right", "gap")], [exact.widths[0], exact.lengths[0]], atol=1e-6)
 
     calls = []
     count = {"seen": Operation(("width",), "width", lambda w: calls.append(w) or w)}
@@ -215,11 +222,11 @@ def test_device_blocks_from_plain_data():
     g.add("si", "material", "wl", name="si")
     g.add("ox", "material", "wl", name="sio2")
     options = dict(core=Ref("si"), clad=Ref("ox"), wavelength=Ref("wl"), slices=2)
-    g.add("up", "taper", "narrow", "wide", "L", **options)
-    g.add("down", "mirror", "up")
+    g.add("up", "linear_strip_taper", "narrow", "wide", "L", **options)
+    g.add("down", "reverse_device", "up")
     g.add("both", "join", "up", "down")
     g.add("solved", "solve", "both", excitation="te0", tolerance=.02)
-    g.add("T", "result_power", "solved")
+    g.add("T", "power", "solved")
     g.add("quality", "uncertainty", "solved")
     g = Graph.from_json(g.output("both", "T", "quality").to_json())
     out = g.run(wl=1.55, narrow=.46, wide=.54, L=.3)
@@ -243,3 +250,82 @@ def test_errors_name_the_problem():
     assert "graph node m (strip_modes)" in "".join(error.value.__notes__)
     with pytest.raises(ValueError, match="forward edge"):
         g.add("n", "strip_modes", "w", wavelength=Ref("later"))
+
+
+def solved(wavelength=1.55, width=.5):
+    """A result with two modes on the left and one on the right."""
+    leads = tuple(CrossSection.strip(w, .22, core=3.48, clad=1.44) for w in (width, .5))
+    s = np.array([[0, .1, .9], [.1, 0, .2], [.9, .2, 0]])
+    return Result(s, ["left@0", "left@1", "right@0"], wavelength, "vector", True, 0., np.ones(3), leads=leads)
+
+
+def test_every_level_uses_the_same_port_names():
+    g = Graph({"r": "result"})
+    g.add("net", "result_network", "r")
+    g.add("open", "ports", "net")
+    g.add("whole", "power", "r")
+    g.add("part", "power", "open", source="right@0", out="left@0")
+    out = g.output("open", "whole", "part").run(r=solved())
+    assert out["open"].names == ("left@0", "right@0")
+    assert out["whole"] == pytest.approx(.81) and out["part"] == pytest.approx(.81)
+    g = Graph({"p": "ports"})
+    g.output(g.add("T", "power", "p", out="top@0"))
+    with pytest.raises(ValueError, match="Ports are .*left@0"):
+        g.run(p=out["open"])
+    with pytest.raises(ValueError, match="port names"):
+        g.run(p=Ports(np.eye(2), ("left@0", "left@0")))
+
+
+def test_solved_devices_connect_only_where_they_match():
+    g = Graph({"a": "result", "b": "result"})
+    g.add("na", "result_network", "a")
+    g.add("nb", "result_network", "b")
+    g.output(g.add("both", "cascade", "na", "nb"))
+    assert g.run(a=solved(), b=solved())["both"].s.shape == (2, 2)
+    with pytest.raises(ValueError, match="1.55 and 1.53"):
+        g.run(a=solved(), b=solved(1.53))
+    with pytest.raises(ValueError, match="equal cross-sections"):
+        g.run(a=solved(), b=solved(width=.6))
+
+
+def test_options_are_checked_before_running():
+    def build(op, *kinds, **options):
+        g = Graph({f"i{k}": kind for k, kind in enumerate(kinds)})
+        return g.output(g.add("n", op, *g.inputs, **options))
+    with pytest.raises(ValueError, match="one of"):
+        build("solve", "device", method="modes").compile()
+    with pytest.raises(TypeError, match="ref"):
+        build("strip", "width", core="silicon").compile()
+    g = Graph({"w": "width"})
+    g.output(g.add("n", "strip", "w", core=Ref("w")))
+    with pytest.raises(TypeError, match="kind index"):
+        g.compile()
+
+
+# Written by the first version of the block names. Keep it unchanged.
+OLD = {"schema": 1, "inputs": [["a", "guided"], ["b", "guided"]], "outputs": ["T"], "nodes": [
+    {"name": "ab", "op": "guided_interface", "refs": ["a", "b"], "attrs": {"method": "admittance"}},
+    {"name": "ba", "op": "guided_interface", "refs": ["b", "a"], "attrs": {}},
+    {"name": "both", "op": "star", "refs": ["ab", "ba"], "attrs": {}},
+    {"name": "open", "op": "ports", "refs": ["both"], "attrs": {}},
+    {"name": "T", "op": "power", "refs": ["open"], "attrs": {}}]}
+
+
+def test_saved_recipes_survive_renames_and_new_defaults(monkeypatch):
+    with pytest.warns(DeprecationWarning, match="cascade"):
+        g = Graph.from_json(json.dumps(OLD))
+    g.compile()
+    assert g.nodes[0].attrs == {"closure": "admittance"} and g.nodes[2].op == "cascade"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Graph.from_json(g.to_json())
+    pinned = Graph.from_json(g.pinned().to_json())
+    pinned.compile()
+    assert pinned.nodes[1].attrs == {"closure": "dual"}
+    assert pinned.nodes[4].attrs == {"source": "left@0", "out": "right@0"}
+    with pytest.raises(ValueError, match="newer EMEPy"):
+        Graph.from_json(json.dumps({**OLD, "schema": 99}))
+    monkeypatch.setattr(graphs, "SCHEMA", 2)
+    monkeypatch.setitem(graphs._MIGRATIONS, 1, lambda d: {**d, "schema": 2, "outputs": ["open"]})
+    with pytest.warns(DeprecationWarning):
+        assert Graph.from_json(json.dumps(OLD)).outputs == ("open",)

@@ -15,8 +15,13 @@ class Result:
     """Scattering matrix with an estimate of how far to trust it.
 
     s[out, in] uses the ports in order. Mode amplitudes are power normalized,
-    so power(out, in) is a fraction of the incident power. uncertainty is the
-    largest change of any such power in the last accuracy checks.
+    so power(out, in) is a fraction of the incident power.
+
+    uncertainty is the largest change of any such power in the last refinements
+    for the vector method. For the fd_modes method it is an estimate of the power
+    outside the retained modes, which no refinement has confirmed. converged is
+    therefore only ever true for the vector method. leads holds the first and
+    last cross-section.
     """
 
     s: np.ndarray
@@ -27,10 +32,15 @@ class Result:
     tolerance: float
     neff: np.ndarray
     history: list = field(default_factory=list)
+    leads: tuple = ()
+
+    @property
+    def within_tolerance(self):
+        return bool(self.uncertainty <= self.tolerance)
 
     @property
     def converged(self):
-        return bool(self.uncertainty <= self.tolerance)
+        return self.method == "vector" and self.within_tolerance
 
     def power(self, out="right@0", source="left@0"):
         return float(abs(self.s[self.ports.index(out), self.ports.index(source)]) ** 2)
@@ -136,18 +146,19 @@ class Device:
         """Solve for the scattering matrix between the two leads.
 
         "vector" matches complete full-vector fields and refines itself until
-        the port powers settle. "modes" uses a few finite difference modes. It
+        the port powers settle. "fd_modes" uses a few finite difference modes. It
         is faster on wide sections, and approximates light those modes miss.
         """
-        solvers = {"vector": _solve_vector, "modes": _solve_modes}
+        solvers = {"vector": _solve_vector, "fd_modes": _solve_modes}
         if method not in solvers:
             raise ValueError(f"Choose a method from {sorted(solvers)}")
         if not 0 < tolerance < 1:
             raise ValueError("tolerance is a fraction of the incident power")
         result = solvers[method](self, tolerance, **options)
-        if not result.converged:
+        result.leads = (self.sections[0], self.sections[-1])
+        if not result.within_tolerance:
             warnings.warn(
-                f"Port powers still change by {result.uncertainty:.2g}, above the tolerance of "
+                f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
                 f"{tolerance:.2g}. See Result.history.",
                 RuntimeWarning, stacklevel=2,
             )
@@ -298,10 +309,10 @@ def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, cl
     first = _modes_once(device, spacing, num_modes, margin, closure, mode_buffer)
     if not refine:
         s, names, neff, gap, note = first
-        return Result(s, names, device.wavelength, "modes", gap, tolerance, neff, [note])
+        return Result(s, names, device.wavelength, "fd_modes", gap, tolerance, neff, [note])
     s, names, neff, gap, note = _modes_once(device, 0.7 * spacing, num_modes, margin, closure, mode_buffer)
     change = note["grid_change"] = _change(s, first[0])
-    return Result(s, names, device.wavelength, "modes", max(gap, change), tolerance, neff, [first[-1], note])
+    return Result(s, names, device.wavelength, "fd_modes", max(gap, change), tolerance, neff, [first[-1], note])
 
 
 def _modes_once(device, spacing, num_modes, margin, closure, mode_buffer):
@@ -336,7 +347,7 @@ def _modes_once(device, spacing, num_modes, margin, closure, mode_buffer):
     counts = eme.network.left_ports, eme.network.right_ports
     ends = eme.activated_layers[0][0], eme.activated_layers[0][-1]
     neff = [np.real([m.neff for m in end.modes[:n]]) for end, n in zip(ends, counts)]
-    gap = 1.0 if eme.power_uncertainty is None else eme.power_uncertainty
+    gap = float(np.max(eme.missing_light))
     names = _names(*counts)
     if ports:
         alone = {}
@@ -350,8 +361,11 @@ def _modes_once(device, spacing, num_modes, margin, closure, mode_buffer):
             return (ha.conj().T @ eb + ea.conj().T @ hb).conj() / 2
 
         s, names, missing = _to_ports(s, ports, counts, overlap)
+        # Amplitudes of the lead modes in each port mode can add up in phase.
+        split = np.split(np.sqrt(eme.missing_light), counts[:1])
+        gap = max(float(np.max((abs(overlap(p.side, p)[: p.modes]) @ split[p.side == "right"]) ** 2)) for p in ports)
         gap = max(gap, missing)
         neff = [np.real([m.neff for m in alone[p.name][: p.modes]]) for p in ports]
     note = dict(num_modes=num_modes, grid=[len(x), len(y)], seconds=round(perf_counter() - start, 3),
-                missing_modes_change=gap)
+                missing_light=gap)
     return s, names, np.concatenate(neff), gap, note

@@ -82,7 +82,7 @@ def test_ports_json_and_methods():
     assert device == taper(2., 3)
     vector = device.solve(excitation="te0")
     with pytest.warns(RuntimeWarning, match="Port powers"):
-        modes = device.solve("modes", spacing=.05)
+        modes = device.solve("fd_modes", spacing=.05)
     assert modes.ports == ("left@0", "right@0") and not modes.converged
     assert abs(modes.power() - vector.power()) < modes.uncertainty
     assert vector.neff[0] == pytest.approx(modes.neff[0], abs=.03)
@@ -99,7 +99,7 @@ def test_rib_with_two_claddings():
     device = Device([rib, rib], [])
     with pytest.warns(RuntimeWarning):
         exact = device.solve(max_size=700, densities=(5, 6.5))
-    modes = device.solve("modes", spacing=.02)
+    modes = device.solve("fd_modes", spacing=.02)
     # Both approach 2.52 on finer bases and grids.
     assert exact.neff[0] == pytest.approx(2.52, abs=.04)
     assert modes.neff[0] == pytest.approx(2.52, abs=.02)
@@ -128,7 +128,7 @@ def test_separate_waveguide_ports():
         warnings.simplefilter("ignore")
         results = [
             device.solve(excitation="te0", densities=(5, 6.5), tolerance=.02),
-            device.solve("modes", num_modes=2, spacing=.05),
+            device.solve("fd_modes", num_modes=2, spacing=.05),
         ]
     for result in results:
         assert result.ports == ("left0@0", "left1@0", "right0@0", "right1@0")
@@ -137,3 +137,15 @@ def test_separate_waveguide_ports():
         assert result.s[2, 0] == pytest.approx(result.s[3, 1], abs=.02)
     with pytest.raises(ValueError, match="both sides"):
         Device([both, both], [], ports=ports[:2])
+
+
+def test_modes_method_never_claims_convergence():
+    """With 60 thin slices the old check passed an answer that was 4% wrong."""
+    device = taper(.5, 60)
+    exact = taper(.5).solve(excitation="te0")
+    with pytest.warns(RuntimeWarning, match="uncertain"):
+        fast = device.solve("fd_modes", spacing=.06)
+    assert fast.power() - exact.power() > .03
+    assert fast.uncertainty > fast.power() - exact.power()
+    assert exact.converged and not fast.converged
+    assert not device.solve("fd_modes", spacing=.06, tolerance=.5).converged
