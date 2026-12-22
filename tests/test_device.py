@@ -177,3 +177,60 @@ def test_mode_signs_and_leads_do_not_depend_on_the_window():
     assert signs == [1.] * 3
     moved = CrossSection.strip(.45, x=.3, core=3.48, clad=1.44)
     assert moved.centered() == CrossSection.strip(.45, core=3.48, clad=1.44).centered()
+
+
+def test_a_misplaced_stop_band_is_not_converged():
+    """Two coarse runs both miss the stop band and agree on 99%. The answer is below 65%."""
+    period, n = .31773500464425225, 100
+    device = Device([strip(.47)] + [strip(.53), strip(.47)] * n + [strip(.47)], [period / 2] * (2 * n))
+    with pytest.warns(RuntimeWarning, match="uncertain"):
+        result = device.solve(excitation="te0", densities=(3, 4))
+    assert result.power() > .95 and result.uncertainty > .3
+
+
+def test_weak_guides_get_a_wide_window():
+    """The mode reaches far into the cladding. A 0.5 µm margin gives 0.995 with a claimed error of 0.002."""
+    def thin(width):
+        return CrossSection.strip(width, .15, core=2., clad=1.44)
+
+    result = Device([thin(1.), thin(1.4)], []).solve(excitation="te0")
+    assert result.converged
+    assert result.power() == pytest.approx(.985, abs=.003)
+    weak = CrossSection.strip(3., 1.5, core=1.46, clad=1.44)
+    fiber = Device([weak] * 3, [5.])
+    with pytest.raises(ValueError, match="larger margin"):
+        fiber.solve(excitation="te0")
+    result = fiber.solve(excitation="te0", densities=(1, 1.5), margin=4)
+    assert result.converged and result.neff[0] == pytest.approx(1.4416, abs=.001)
+
+
+def test_beating_modes_need_settled_phases():
+    """A jog excites two modes, whose phase still moves between two coarse runs."""
+    from emepy.device import _other_beats
+
+    sections = [strip(1., .15), strip(1.), strip(1., .15)]
+    a, b = (Vector((2 * n, n), (2.4, 1.4), symmetry=(False, True), **INDEX).solve(sections, [12.]) for n in (4, 5))
+    assert max(np.max(abs(abs(s) ** 2 - abs(b.s) ** 2)) for s in _other_beats(b, a)) > .05
+    for s in _other_beats(b, b):
+        np.testing.assert_allclose(s, b.s, atol=1e-10)
+
+
+def test_a_turning_point_is_not_convergence():
+    """The loss of this tip passes a minimum, so two runs agree on 0.79. The answer is near 0.84."""
+    device = Device([strip(.25), strip(.2)], [])
+    with pytest.warns(RuntimeWarning, match="uncertain"):
+        result = device.solve(excitation="te0", densities=(5.75, 6.5), tolerance=.01, margin=2., max_size=700)
+    assert result.history[1]["change"] < .01 and not result.converged
+
+
+def test_waves_with_a_slightly_negative_decay_stay_forward():
+    """Turning one around gave 112% transmission and |S|² of 35."""
+    def rib(width):
+        return CrossSection([Block((None, None), (-.11, -.06), 3.48),
+                             Block((-width / 2, width / 2), (-.11, .11), 3.48)], 1.44)
+
+    device = Device([rib(.5), rib(.8)], [])
+    with pytest.warns(RuntimeWarning):
+        result = device.solve(excitation="te0", densities=(9.5,), margin=.8, max_size=1000)
+    assert result.power() == pytest.approx(.984, abs=.003)
+    assert np.linalg.norm(result.s, 2) < 1.002
