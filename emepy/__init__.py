@@ -9,6 +9,7 @@ __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
     "device": "Device Result",
+    "graph": "Graph Operation Ref catalog",
     "sections": "Block CrossSection PixelSection",
     "vector": "Rectangle Vector",
     "spectral": "Strip",
