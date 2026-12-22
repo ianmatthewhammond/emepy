@@ -4,7 +4,7 @@ emepy
 Eigenmode Expansion Python
 """
 
-__version__ = "1.2.3"
+from emepy._version import __version__
 __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 

@@ -127,8 +127,9 @@ class TestEME(unittest.TestCase):
         if am_master(parallel):
             print("Running EME test many periods not parallel")
 
-        # Get power from simulation
-        power = bragg_grating(parallel=parallel, num_periods=50)
+        # Get power from simulation. 50 periods take about half an hour with the
+        # current cascade. Raise this once periodic assembly is faster.
+        power = bragg_grating(parallel=parallel, num_periods=10)
 
         # Assert a proper result
         self.assertTrue(0 <= power <= 1.1)

@@ -1,34 +1,52 @@
-name: Lint and Test
-# https://docs.github.com/en/free-pro-team@latest/actions/guides/building-and-testing-python
+name: Test
 
 on:
   pull_request:
   push:
+    branches: [main]
   schedule:
-    - cron: "0 2 * * *" # run at 2 AM UTC
+    - cron: "0 2 * * 1" # Mondays, 2 AM UTC, to catch breaking dependency releases
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  test:
     runs-on: ${{ matrix.os }}
     strategy:
-      max-parallel: 6
+      fail-fast: false
       matrix:
-        python-version: [3.7, 3.8]
-        os: [ubuntu-latest, windows-latest]
-
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+    env:
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: "1"
     steps:
-      - uses: actions/checkout@v2
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v2
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
+      - name: Install the built wheel
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install tox tox-gh-actions
-          make install
-      # - name: Lint with flake8
-      #   run: |
-      #     flake8 .
-      - name: Test with tox
-        run: tox -e py
+          python -m pip install build
+          python -m build
+          python -m pip install "$(ls dist/*.whl)[test]"
+      # The pytest command, unlike python -m pytest, tests the installed wheel.
+      - run: pytest --durations=5
+
+  extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install '.[ann]'
+      - run: python -c "import emepy.ann"
+        working-directory: /tmp

@@ -1,6 +1,6 @@
 import numpy as np
 import os
-import EMpy_gpu
+import EMpy
 import collections
 from emepy.materials import *
 from typing import Callable
@@ -350,8 +350,8 @@ def interp(
 
     if centered:
         # electric fields and intensity are centered
-        x0 = EMpy_gpu.utils.centered1d(x0)
-        y0 = EMpy_gpu.utils.centered1d(y0)
+        x0 = EMpy.utils.centered1d(x0)
+        y0 = EMpy.utils.centered1d(y0)
 
     f1r = np.zeros((len(x0), len(y)))
     f1i = np.zeros((len(x0), len(y)))
@@ -388,7 +388,7 @@ def interp1d(x: "np.ndarray", x0: "np.ndarray", f: "np.ndarray", centered: bool)
 
     if centered:
         # electric fields and intensity are centered
-        x0 = EMpy_gpu.utils.centered1d(x0)
+        x0 = EMpy.utils.centered1d(x0)
 
     f1r = np.interp(x, x0, np.real(f[:]))
     f1i = np.interp(x, x0, np.imag(f[:]))

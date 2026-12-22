@@ -1,7 +1,6 @@
 import numpy as np
 from matplotlib import pyplot as plt
-import EMpy_gpu
-from EMpy_gpu.modesolvers.FD import stretchmesh
+import EMpy
 from typing import Callable
 
 from emepy.mode import Mode, Mode1D, EigenMode
@@ -173,7 +172,7 @@ class MSEMpy(ModeSolver):
 
     def solve(self) -> ModeSolver:
         """Solves for the eigenmodes"""
-        self.solver = EMpy_gpu.modesolvers.FD.VFDModeSolver(
+        self.solver = EMpy.modesolvers.FD.VFDModeSolver(
             self.wl, self.x, self.y, self.epsfunc, self.boundary
         ).solve(self.num_modes, self.accuracy)
         return self
@@ -417,7 +416,7 @@ class MSTidy3D(MSEMpy):
 
 #     def solve(self) -> ModeSolver:
 #         """Solves for the eigenmodes"""
-#         self.solver = EMpy_gpu.modesolvers.FD.VFDModeSolver(
+#         self.solver = EMpy.modesolvers.FD.VFDModeSolver(
 #             self.wl, self.x, np.zeros(1), self.epsfunc, self.boundary
 #         ).solve(self.num_modes, self.accuracy)
 #         return self
