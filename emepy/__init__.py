@@ -8,7 +8,7 @@ __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
-    "device": "Device Result",
+    "device": "Device Port Result",
     "graph": "Graph Operation Ref catalog",
     "sections": "Block CrossSection PixelSection",
     "vector": "Rectangle Vector",

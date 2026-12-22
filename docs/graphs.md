@@ -21,7 +21,7 @@ print(g.run(narrow=0.5, wide=1.0, length=10.0, wl=1.55))
 
 `Ref` feeds an option from another value. Here the material indices follow the wavelength. If a graph has a wavelength, every block that needs one must be given it. In JSON it reads `{"$ref": "si"}`.
 
-Ports have the same names everywhere: `left@0` is the lowest mode on the left. `power` reads a solved device or a circuit and goes from `left@0` to `right@0` unless told otherwise.
+Ports are named by lead and mode: `left@0` is the lowest mode on the left. Devices with named waveguides, such as layouts, use those names, as in `o1@0`. `power` reads a solved device or a circuit and goes from `left@0` to `right@0` unless told otherwise.
 
 ## Finding blocks
 
@@ -40,6 +40,7 @@ catalog(produces="modes")  # every mode solver with a complete basis
 | Level | Blocks | Use it to |
 |---|---|---|
 | Device | `strip`, `segment`, `linear_strip_taper`, `join`, `reverse_device`, `solve` | Get an answer that checks its own convergence |
+| Layout | `component`, `slice_layout`, `solve_layout` | Start from a gdsfactory component by name |
 | Modes | `strip_modes`, `vector_modes`, `fd_modes`, `interface`, `guided_interface`, `propagate`, `cascade`, `repeat` | Build a custom solver. You are responsible for convergence |
 | Circuit | `result_network`, `cascade`, `repeat`, `ports` | Reuse solved devices as elements |
 | Study | `sweep`, `finite_difference_gradient`, `loop` | Run another graph many times |

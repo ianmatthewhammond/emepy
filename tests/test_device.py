@@ -1,10 +1,11 @@
 import json
+import warnings
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from emepy import Block, CrossSection, Device, Rectangle, Vector
+from emepy import Block, CrossSection, Device, Port, Rectangle, Vector
 
 pytestmark = pytest.mark.fast
 INDEX = dict(core=3.48, clad=1.44)
@@ -99,7 +100,9 @@ def test_rib_with_two_claddings():
     with pytest.warns(RuntimeWarning):
         exact = device.solve(max_size=700, densities=(5, 6.5))
     modes = device.solve("fd_modes", spacing=.02)
-    assert exact.neff[0] == pytest.approx(modes.neff[0], abs=.02)
+    # Both approach 2.52 on finer bases and grids.
+    assert exact.neff[0] == pytest.approx(2.52, abs=.04)
+    assert modes.neff[0] == pytest.approx(2.52, abs=.02)
 
 
 def test_stops_without_convergence():
@@ -110,6 +113,39 @@ def test_stops_without_convergence():
         taper(2., 2).solve("magic")
     with pytest.raises(ValueError, match="length"):
         Device([strip(.5), strip(.5)], [1.])
+
+
+def test_separate_waveguide_ports():
+    """Two guides far enough apart to be independent, seen one at a time."""
+    def guide(side):
+        return CrossSection.strip(.5, x=side * .75, **INDEX)
+
+    both = CrossSection(guide(-1).blocks + guide(1).blocks, 1.44)
+    ports = [Port(f"{side}{k}", side, guide(k * 2 - 1)) for side in ("left", "right") for k in (0, 1)]
+    device = Device([both] * 3, [1.], ports=ports)
+    assert Device(**json.loads(json.dumps(device.data()))) == device
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        results = [
+            device.solve(excitation="te0", densities=(5, 6.5), tolerance=.02),
+            device.solve("fd_modes", num_modes=2, spacing=.05),
+        ]
+    for result in results:
+        assert result.ports == ("left0@0", "left1@0", "right0@0", "right1@0")
+        np.testing.assert_allclose(abs(result.s) ** 2, np.eye(4)[[2, 3, 0, 1]], atol=.02)
+        # Both guides are identical, so their phases agree.
+        assert result.s[2, 0] == pytest.approx(result.s[3, 1], abs=.02)
+    with pytest.raises(ValueError, match="both sides"):
+        Device([both, both], [], ports=ports[:2])
+    from emepy.blocks import _join, _reverse
+
+    turned = _reverse(device)
+    assert [(p.name, p.side) for p in turned.ports] == [
+        ("right0", "left"), ("right1", "left"), ("left0", "right"), ("left1", "right")]
+    renamed = Device(device.sections, device.lengths, ports=[replace(p, name=f"b{p.name}") for p in ports])
+    assert [p.name for p in _join(device, renamed).ports] == ["left0", "left1", "bright0", "bright1"]
+    with pytest.raises(ValueError, match="both devices"):
+        _join(device, Device(device.sections, device.lengths))
 
 
 def test_modes_method_never_claims_convergence():

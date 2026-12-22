@@ -173,7 +173,8 @@ _SECTION = '{"blocks": [{"x": [low, high], "y": [low, high], "index": n}, ...], 
 register_kind("section", f"Cross-section. As data {_SECTION}, in µm. null is no limit and later blocks cover earlier ones", _instance(CrossSection),
               _from_data(CrossSection))
 register_kind("device", 'Sections along z. As data {"sections": [section, ...], "lengths": [...], "wavelength": 1.55}. '
-              "The first and last section are leads and get no length", _instance(Device),
+              "The first and last section are leads and get no length. For leads with several waveguides add "
+              '"ports": [{"name": "o1", "side": "left", "section": the waveguide alone, "modes": 1}, ...]', _instance(Device),
               _from_data(Device))
 register_kind("result", "Solved device with its uncertainty", _instance(Result))
 register_kind("modes", "Complete set of modes of one section, including decaying ones", _check_modes)
@@ -217,11 +218,15 @@ def _join(first, second):
         raise ValueError("The right lead of the first device must equal the left lead of the second")
     if first.wavelength != second.wavelength:
         raise ValueError("Devices must share a wavelength")
-    return Device(first.sections[:-1] + second.sections[1:], first.lengths + second.lengths, first.wavelength)
+    if bool(first.ports) != bool(second.ports):
+        raise ValueError("Name the ports of both devices, or of neither")
+    ports = [p for p in first.ports if p.side == "left"] + [p for p in second.ports if p.side == "right"]
+    return Device(first.sections[:-1] + second.sections[1:], first.lengths + second.lengths, first.wavelength, ports)
 
 
 def _reverse(device):
-    return replace(device, sections=device.sections[::-1], lengths=device.lengths[::-1])
+    ports = [replace(p, side="right" if p.side == "left" else "left") for p in device.ports]
+    return replace(device, sections=device.sections[::-1], lengths=device.lengths[::-1], ports=ports)
 
 
 # Whole-device solve
@@ -246,6 +251,38 @@ def _result_network(result, *, modes_per_side=1):
     sides = [Channels(tuple(map(float, n[:count])), lead.centered(), result.wavelength, tuple(result.symmetry))
              for lead, n in zip(result.leads, neff)]
     return Network(result.s[np.ix_(keep, keep)], *sides)
+
+
+# Layouts. gdsfactory is imported only when a component is requested.
+
+def _check_layout(value):
+    from .layout import Layout
+
+    _instance(Layout)(value)
+
+
+def _component(wavelength, *, component, settings=None, indices=None, port_modes=1):
+    import gdsfactory as gf
+    from .layout import from_component
+
+    if component not in gf.get_active_pdk().cells:
+        raise ValueError(f"The active PDK has no component named {component!r}")
+    drawn = gf.get_component(component, settings=settings or {})
+    return from_component(drawn, wavelength=wavelength, indices=indices, port_modes=port_modes)
+
+
+def _slice(layout, *, slice_length=0.5):
+    return layout.device(slice_length)
+
+
+def _solve_layout(layout, *, method="vector", tolerance=0.01, slice_length=0.5, excitation=None, num_modes=1):
+    if method == "vector" and num_modes != 1 or method != "vector" and excitation is not None:
+        raise ValueError("excitation belongs to method vector, and num_modes to fd_modes")
+    options = dict(excitation=excitation) if method == "vector" else dict(num_modes=num_modes)
+    return layout.solve(method, tolerance=tolerance, slice_length=slice_length, **options)
+
+
+register_kind("layout", "A gdsfactory component read with its layer stack", _check_layout)
 
 
 # Modes
@@ -378,6 +415,21 @@ for _name, _op in {
                         "excitation": "all, or te0 for modes that TE0 can couple to. Only for method vector",
                         "num_modes": "Modes per section. Only for method fd_modes"},
                        choices={"method": ("vector", "fd_modes"), "excitation": ("all", "te0")}),
+    "component": Operation(("wavelength",), "layout", _component,
+                           "Read a component of the active gdsfactory PDK. Its ports must face west or east.",
+                           {"component": "Name in the PDK, such as mmi1x2", "settings": "Component parameters",
+                            "indices": "Index of each material name. Default from the PDK",
+                            "port_modes": "Modes reported for each port"}),
+    "slice_layout": Operation(("layout",), "device", _slice, "Cut a layout into uniform sections.",
+                              {"slice_length": "Longest slice in µm"}),
+    "solve_layout": Operation(("layout",), "result", _solve_layout,
+                              "Solve a layout, refining both the solver and the slices.",
+                              {"method": "vector refines itself. fd_modes is faster, approximate and never converged",
+                               "tolerance": "Target change in port powers", "slice_length": "First slice length in µm",
+                               "excitation": "all, or te0 for modes that TE0 can couple to. Default te0, or all with "
+                                             "several port_modes. Only for method vector",
+                               "num_modes": "Modes per section. Only for method fd_modes"},
+                              choices={"method": ("vector", "fd_modes"), "excitation": ("all", "te0")}),
     "result_network": Operation(("result",), "network", _result_network,
                                 "Keep the lowest modes of a solved device as a circuit element.",
                                 {"modes_per_side": "Modes kept on each side"}),

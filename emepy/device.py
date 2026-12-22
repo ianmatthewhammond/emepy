@@ -1,7 +1,9 @@
 """One description of a device, solved to a requested accuracy."""
 
 from dataclasses import dataclass, field, replace
+from functools import partial
 from time import perf_counter
+from types import SimpleNamespace
 import warnings
 
 import numpy as np
@@ -61,12 +63,41 @@ class Result:
 
 
 @dataclass(frozen=True)
+class Port:
+    """One waveguide of a lead that has several, drawn without its neighbors.
+
+    Results then refer to modes 0 to modes-1 of that waveguide alone.
+    """
+
+    name: str
+    side: str
+    section: CrossSection
+    modes: int = 1
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name or "@" in self.name or "," in self.name:
+            raise ValueError("Port names cannot be empty or contain @ or a comma")
+        if self.side not in ("left", "right") or type(self.modes) is not int or self.modes < 1:
+            raise ValueError("A port has a side, left or right, and at least one mode")
+        if not isinstance(self.section, CrossSection):
+            object.__setattr__(self, "section", CrossSection(**self.section))
+
+    def data(self):
+        return dict(name=self.name, side=self.side, section=self.section.data(), modes=self.modes)
+
+
+@dataclass(frozen=True)
 class Device:
-    """Cross-sections along z. The first and last are leads without a length."""
+    """Cross-sections along z. The first and last are leads without a length.
+
+    Without ports, results use the modes of each whole lead, named left@0 and
+    so on. With ports, they use the modes of separate waveguides.
+    """
 
     sections: tuple
     lengths: tuple
     wavelength: float = 1.55
+    ports: tuple = ()
 
     def __post_init__(self):
         sections = tuple(s if isinstance(s, CrossSection) else CrossSection(**s) for s in self.sections)
@@ -75,16 +106,22 @@ class Device:
             raise ValueError("Give two leads, and one length for each section between them")
         if any(not np.isfinite(v) or v < 0 for v in lengths) or not 0 < self.wavelength < np.inf:
             raise ValueError("Lengths and wavelength must be finite and positive")
-        if len({s.background for s in sections}) != 1:
+        ports = tuple(p if isinstance(p, Port) else Port(**p) for p in self.ports)
+        if ports and ({p.side for p in ports} != {"left", "right"} or len({p.name for p in ports}) != len(ports)):
+            raise ValueError("Give uniquely named ports on both sides, or none")
+        ports = tuple(sorted(ports, key=lambda p: p.side))
+        if len({s.background for s in (*sections, *(p.section for p in ports))}) != 1:
             raise ValueError("All sections need the same background index")
         object.__setattr__(self, "sections", sections)
         object.__setattr__(self, "lengths", lengths)
+        object.__setattr__(self, "ports", ports)
 
     def data(self):
         return dict(
             sections=[s.data() for s in self.sections],
             lengths=list(self.lengths),
             wavelength=self.wavelength,
+            ports=[p.data() for p in self.ports],
         )
 
     def _core(self):
@@ -102,8 +139,10 @@ class Device:
     def _centered(self):
         """Move the core to the origin so that symmetric devices are recognized."""
         (x0, x1), (y0, y1) = self._core()
-        moved = [s.shifted(-(x0 + x1) / 2, -(y0 + y1) / 2) for s in self.sections]
-        return moved, (x1 - x0, y1 - y0)
+        dx, dy = -(x0 + x1) / 2, -(y0 + y1) / 2
+        moved = [s.shifted(dx, dy) for s in self.sections]
+        ports = [replace(p, section=p.section.shifted(dx, dy)) for p in self.ports]
+        return moved, ports, (x1 - x0, y1 - y0)
 
     def solve(self, method="vector", *, tolerance=0.005, **options):
         """Solve for the scattering matrix between the two leads.
@@ -128,8 +167,32 @@ class Device:
         return result
 
 
-def _ports(left, right):
+def _names(left, right):
     return tuple([f"left@{i}" for i in range(left)] + [f"right@{i}" for i in range(right)])
+
+
+def _to_ports(s, ports, leads, overlap, *, transpose=False):
+    """Change from modes of whole leads to modes of single waveguides.
+
+    leads holds the number of modes on each side. overlap(side, port) returns
+    the amplitude of each lead mode in each mode of the waveguide. The third
+    result is the largest power fraction of a waveguide mode that the lead
+    modes miss, which grows when neighboring waveguides couple at the lead.
+    transpose is for modes normalized without a complex conjugate.
+    """
+    rows, names, missing = [], [], 0.0
+    offset = dict(left=0, right=leads[0])
+    for port in ports:
+        c = overlap(port.side, port)
+        if len(c) < port.modes:
+            raise ValueError(f"Port {port.name} guides {len(c)} modes, fewer than the {port.modes} requested")
+        row = np.zeros((port.modes, sum(leads)), complex)
+        row[:, offset[port.side] : offset[port.side] + c.shape[1]] = c[: port.modes]
+        rows.append(row)
+        missing = max(missing, float(np.max(abs(1 - np.sum(abs(row) ** 2, axis=1)))))
+        names += [f"{port.name}@{k}" for k in range(port.modes)]
+    c = np.vstack(rows)
+    return (c if transpose else c.conj()) @ s @ c.T, tuple(names), missing
 
 
 def _reason(history):
@@ -249,7 +312,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
 
     if excitation not in ("all", "te0"):
         raise ValueError('excitation is "all" or "te0"')
-    sections, core = device._centered()
+    sections, ports, core = device._centered()
     background = sections[0].background
     history = []
 
@@ -257,7 +320,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         box = tuple(size + 2 * margin for size in core)
         even = (False, False)
         if excitation == "te0":
-            even = tuple(map(all, zip(*(_even(s, box) for s in sections))))
+            drawn = {*sections, *(p.section for p in ports)}
+            even = tuple(map(all, zip(*(_even(s, box) for s in drawn))))
         padding = 0.5
         top = [int(np.ceil(density * (b + 2 * padding))) for b in box]
         order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
@@ -272,23 +336,40 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
             model = Vector(order=order, box=box, padding=padding, stretch=4.0, symmetry=even, height=core[1],
                            wavelength=device.wavelength, core=background, clad=background)
             solution = model.solve(sections, device.lengths)
-        history.append(dict(
-            density=density, margin=margin, size=size, seconds=round(perf_counter() - start, 3),
-        ))
-        return solution
+            ends = dict(left=solution.layers[0], right=solution.layers[-1])
+            counts = [end.count for end in ends.values()]
+            solved = {p.section: model.modes(p.section) for p in ports}
+        history.append(dict(density=density, margin=margin, size=size))
 
-    def ports(solution):
-        return solution.layers[0].count, solution.layers[-1].count
+        def overlap(side, port):
+            alone, end = solved[port.section], ends[side]
+            return alone.e[:, : alone.count].T @ end.h[:, : end.count]
+
+        k = 2 * np.pi / device.wavelength
+        if ports:
+            to_ports = partial(_to_ports, ports=ports, leads=counts, overlap=overlap, transpose=True)
+            s, names, missing = to_ports(solution.s)
+            history[-1]["port_overlap_error"] = missing
+            neff = [solved[p.section].beta[: p.modes].real / k for p in ports]
+        else:
+            to_ports = None
+            s, names, missing = solution.s, _names(*counts), 0.0
+            neff = [end.beta[: end.count].real / k for end in ends.values()]
+        history[-1]["seconds"] = round(perf_counter() - start, 3)
+        return SimpleNamespace(s=s, names=names, neff=np.concatenate(neff), missing=missing, symmetry=even,
+                               solution=solution, to_ports=lambda v: to_ports(v)[0] if ports else v)
 
     def compare(new, old):
         note = history[-1]
         note["change"] = _change(new.s, old.s)
-        note["fringes"] = _fringes(new, old)
-        note["mismatch"] = _mismatch(new, old)
-        note["gain"] = max(0.0, float(np.linalg.norm(new.s, 2) ** 2 - 1))
+        note["fringes"] = _fringes(new.solution, old.solution)
+        note["mismatch"] = _mismatch(new.solution, old.solution)
+        # Modes of neighboring ports overlap, so only the whole leads show gain.
+        note["gain"] = max(0.0, float(np.linalg.norm(new.solution.s, 2) ** 2 - 1))
         worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
-        if worst <= tolerance and max(layer.count for layer in new.layers) > 1:
-            note["beating"] = max(_change(s, new.s) for s in _other_beats(new, old))
+        if worst <= tolerance and max(layer.count for layer in new.solution.layers) > 1:
+            others = _other_beats(new.solution, old.solution)
+            note["beating"] = max(_change(new.to_ports(s), new.s) for s in others)
             worst = max(worst, note["beating"])
         return worst
 
@@ -316,7 +397,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         if solution is None:
             history.append(dict(density=density, margin=margin, error="max_size reached"))
             break
-        best, reach = solution, _reach(solution)
+        best, reach = solution, _reach(solution.solution)
         if margin < 0.8 * reach:
             margin, previous, uncertainty = reach, None, 1.0
             solution = widen(density, margin)
@@ -325,6 +406,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
             best = solution
         if previous is not None:
             uncertainty = compare(solution, previous)
+            if solution.neff.shape == previous.neff.shape:
+                history[-1]["neff_change"] = float(np.max(abs(solution.neff - previous.neff)))
             if uncertainty <= tolerance:
                 wide = widen(density, 1.5 * margin)
                 tested = True
@@ -332,14 +415,14 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
                     uncertainty = max(uncertainty, 2 * tolerance)
                     break
                 moved = compare(wide, solution)
-                best, uncertainty = wide, max(uncertainty, moved)
+                best, uncertainty = wide, max(uncertainty, moved, wide.missing)
                 if moved <= tolerance:
                     break
                 margin = floor = 1.5 * margin
                 solution = wide
         previous = solution
         # Coarse runs exaggerate how far the field reaches.
-        margin = max(floor, min(margin, _reach(solution)))
+        margin = max(floor, min(margin, _reach(solution.solution)))
     if best is None:
         raise ValueError(f"No usable solution. Last problem: {history[-1].get('error')}. A weakly guiding or thin "
                          "core needs a larger margin, and a large window needs a larger max_size")
@@ -350,21 +433,35 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         if wide is None:
             uncertainty = max(uncertainty, 2 * tolerance)
         else:
-            uncertainty, best = max(uncertainty, compare(wide, best)), wide
-    k = 2 * np.pi / device.wavelength
-    leads = [layer.beta[: layer.count].real / k for layer in (best.layers[0], best.layers[-1])]
-    return Result(best.s, _ports(*ports(best)), device.wavelength, "vector", uncertainty, tolerance,
-                  np.concatenate(leads), history, symmetry=best.layers[0].model.symmetry)
+            uncertainty, best = max(uncertainty, compare(wide, best), wide.missing), wide
+    return Result(best.s, best.names, device.wavelength, "vector", uncertainty, tolerance, best.neff, history,
+                  symmetry=best.symmetry)
 
 
-def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, closure="dual", mode_buffer=0):
-    """Finite difference modes joined by EME. spacing is the grid step."""
+def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, closure="dual", mode_buffer=0,
+                 refine=True):
+    """Finite difference modes joined by EME, on two grids unless refine is false.
+
+    spacing is the step of the coarser grid. The result comes from the finer
+    one, with 0.7 times the step.
+    """
+    first = _modes_once(device, spacing, num_modes, margin, closure, mode_buffer)
+    if not refine:
+        s, names, neff, gap, note = first
+        return Result(s, names, device.wavelength, "fd_modes", gap, tolerance, neff, [note])
+    s, names, neff, gap, note = _modes_once(device, 0.7 * spacing, num_modes, margin, closure, mode_buffer)
+    change = note["grid_change"] = _change(s, first[0])
+    return Result(s, names, device.wavelength, "fd_modes", max(gap, change), tolerance, neff, [first[-1], note])
+
+
+def _modes_once(device, spacing, num_modes, margin, closure, mode_buffer):
     from .eme import EME
     from .fd import MSEMpy
     from .models import Layer
+    from .scattering import traces
     from .tools import get_epsfunc
 
-    sections, core = device._centered()
+    sections, ports, core = device._centered()
     start = perf_counter()
     axes = []
     for size in core:
@@ -373,7 +470,7 @@ def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, cl
     x, y = axes
     cells = [(a[1:] + a[:-1]) / 2 for a in axes]
     solvers = {}
-    for section in set(sections):
+    for section in {*sections, *(p.section for p in ports)}:
         index = section.average_index(x, y)
         epsfunc = get_epsfunc(None, None, None, None, None, None, profile=index, nx=cells[0], ny=cells[1])
         solvers[section] = MSEMpy(wl=device.wavelength, x=x, y=y, epsfunc=epsfunc, num_modes=num_modes,
@@ -390,6 +487,24 @@ def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, cl
     ends = eme.activated_layers[0][0], eme.activated_layers[0][-1]
     neff = [np.real([m.neff for m in end.modes[:n]]) for end, n in zip(ends, counts)]
     gap = float(np.max(eme.missing_light))
+    names = _names(*counts)
+    if ports:
+        alone = {}
+        for p in ports:
+            layer = Layer(solvers[p.section], max(p.modes, 1), device.wavelength, 0.0)
+            alone[p.name] = eme.cache.activate(layer, 0).modes
+
+        def overlap(side, port):
+            lead = ends[side == "right"].modes[: counts[side == "right"]]
+            (ea, ha), (eb, hb) = traces(alone[port.name]), traces(lead)
+            return (ha.conj().T @ eb + ea.conj().T @ hb).conj() / 2
+
+        s, names, missing = _to_ports(s, ports, counts, overlap)
+        # Amplitudes of the lead modes in each port mode can add up in phase.
+        split = np.split(np.sqrt(eme.missing_light), counts[:1])
+        gap = max(float(np.max((abs(overlap(p.side, p)[: p.modes]) @ split[p.side == "right"]) ** 2)) for p in ports)
+        gap = max(gap, missing)
+        neff = [np.real([m.neff for m in alone[p.name][: p.modes]]) for p in ports]
     note = dict(num_modes=num_modes, grid=[len(x), len(y)], seconds=round(perf_counter() - start, 3),
                 missing_light=gap)
-    return Result(s, _ports(*counts), device.wavelength, "fd_modes", gap, tolerance, np.concatenate(neff), [note])
+    return s, names, np.concatenate(neff), gap, note
