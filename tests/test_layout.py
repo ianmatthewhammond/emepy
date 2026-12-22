@@ -160,4 +160,4 @@ def test_agent_example():
     example = EXAMPLES["gdsfactory_component"]
     reply = handle(dict(op="run", recipe=example["recipe"], inputs=example["inputs"]))
     assert reply["ok"], reply
-    assert reply["answer"]["verified"] and len(reply["answer"]["outputs"]["solved"]["ports"]) == 4
+    assert reply["answer"]["verified"] and len(reply["answer"]["outputs"]["solved"]["ports"]) == 2

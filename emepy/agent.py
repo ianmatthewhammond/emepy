@@ -250,7 +250,7 @@ EXAMPLES = {
             inputs=[["wl", "wavelength"]],
             nodes=[
                 dict(name="drawn", op="component", refs=["wl"],
-                     attrs=dict(component="coupler_straight", settings=dict(length=5, gap=0.3),
+                     attrs=dict(component="taper", settings=dict(length=2, width1=0.5, width2=0.8),
                                 indices=dict(si=3.476, sio2=1.444))),
                 dict(name="solved", op="solve_layout", refs=["drawn"], attrs=dict(tolerance=0.02)),
             ],
