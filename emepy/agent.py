@@ -22,8 +22,8 @@ import numpy as np
 
 from . import __version__
 from .blocks import Channels, Network, Ports
-from .device import Device, Result
-from .graph import Graph, Program, catalog, kinds
+from .device import Result
+from .graph import _KINDS, Graph, Program, catalog, kinds
 
 GAIN_LIMIT = 1.005
 
@@ -177,7 +177,7 @@ def solve(device, **options):
     """Solve plain device data, as from Device.data()."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        result = Device(**device).solve(**options)
+        result = _KINDS["device"]["coerce"](device).solve(**options)
     return dict(result=encode(result), verified=result.converged)
 
 
