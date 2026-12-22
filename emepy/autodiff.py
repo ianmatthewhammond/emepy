@@ -122,12 +122,20 @@ def scattering_model(build, x, **options):
             raise ValueError(f"Expected {count} parameters")
         return solve(p)
 
-    model.ports = solver.names
+    model.ports, model.wavelength = solver.names, solver.frame.device.wavelength
     return model
 
 
-def sax_component(model, x, *, wavelength=1.55, ports=None):
-    """Wrap a function x -> S as a SAX component with a design argument."""
+def sax_component(model, x, *, wavelength=None, ports=None):
+    """Wrap a function x -> S as a SAX component with a design argument.
+
+    The component is only valid at the wavelength of the model and gives NaN
+    at others. Pass wavelength if the model does not carry one.
+    """
+    known = getattr(model, "wavelength", None)
+    wavelength = known if wavelength is None else wavelength
+    if wavelength is None or known not in (None, wavelength):
+        raise ValueError(f"The model was solved at {known} µm. Give its wavelength")
     _, jnp = _jax()
     default = jnp.asarray(x)
     names = tuple(ports or model.ports)

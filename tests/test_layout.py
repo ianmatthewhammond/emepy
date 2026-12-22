@@ -73,6 +73,49 @@ def test_slices_and_sax_names():
     assert set(sdict(result, multimode=True)) == {(a, b) for a in result.ports for b in result.ports}
 
 
+def test_small_features_are_never_skipped():
+    """A hole shorter than half a slice was once missed twice, and the result reported as converged."""
+    guide = gf.components.straight(length=2, width=.5)
+    hole = gf.Component()
+    hole.add_polygon([(1.1, 0), (1, .1), (.9, 0), (1, -.1)], layer=(1, 0))
+    c = gf.Component()
+    c << gf.boolean(guide, hole, "not", layer=(1, 0))
+    c.add_ports(guide.ports)
+    device = from_component(c, vertical(), indices=INDICES).device()
+    assert any(len(s.blocks) == 2 for s in device.sections)
+    # A smooth tooth without corners at the slice positions.
+    short = from_component(gf.components.taper(length=1, width1=.5, width2=1.2), vertical(), indices=INDICES)
+    result = short.solve(tolerance=.02, slice_length=5)
+    fine = short.solve(tolerance=.02, slice_length=.125)
+    assert result.power("o2@0", "o1@0") == pytest.approx(fine.power("o2@0", "o1@0"), abs=.02)
+    with pytest.warns(RuntimeWarning, match="uncertain"):
+        assert not short.solve("vector", tolerance=.02, slice_length=.5, min_slice=.4, densities=(4, 5)).converged
+
+
+def test_material_above_the_core():
+    stack = vertical()
+    layers = {k: stack.layers[k] for k in ("core", "box", "clad")}
+    layers["clad"].thickness = .22
+    straight = gf.components.straight(length=1)
+    with pytest.warns(UserWarning, match="air"):
+        layout = from_component(straight, type(stack)(layers=layers), indices=INDICES)
+    (above,) = [b for b in layout.cladding]
+    assert above.y == (.22, None) and above.index == 1.0 and layout.background == INDICES["sio2"]
+    layers["above"] = layers["clad"].model_copy(update=dict(zmin=.22, thickness=3., material="sin"))
+    layout = from_component(straight, type(stack)(layers=layers), indices=INDICES | {"sin": 2.0})
+    assert layout.background == 2.0 and [b.y for b in layout.cladding] == [(None, .22)]
+    layers.pop("above"), layers.pop("clad")
+    with pytest.raises(ValueError, match="Nothing fills"):
+        from_component(straight, type(stack)(layers=layers), indices=INDICES)
+
+
+def test_several_modes_per_port_start_at_the_fundamental():
+    layout = from_component(gf.components.straight(length=1, width=1.), vertical(), indices=INDICES, port_modes=2)
+    result = layout.solve(tolerance=.05)
+    assert result.ports[:2] == ("o1@0", "o1@1") and result.symmetry == (False, False)
+    assert result.neff[0] > result.neff[1] > 2.2
+
+
 @pytest.mark.parametrize("name, message", [
     ("bend_euler", "do not face west or east"),
     ("crossing", "do not face west or east"),

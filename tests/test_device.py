@@ -137,6 +137,15 @@ def test_separate_waveguide_ports():
         assert result.s[2, 0] == pytest.approx(result.s[3, 1], abs=.02)
     with pytest.raises(ValueError, match="both sides"):
         Device([both, both], [], ports=ports[:2])
+    from emepy.blocks import _join, _reverse
+
+    turned = _reverse(device)
+    assert [(p.name, p.side) for p in turned.ports] == [
+        ("right0", "left"), ("right1", "left"), ("left0", "right"), ("left1", "right")]
+    renamed = Device(device.sections, device.lengths, ports=[replace(p, name=f"b{p.name}") for p in ports])
+    assert [p.name for p in _join(device, renamed).ports] == ["left0", "left1", "bright0", "bright1"]
+    with pytest.raises(ValueError, match="both devices"):
+        _join(device, Device(device.sections, device.lengths))
 
 
 def test_modes_method_never_claims_convergence():
@@ -149,3 +158,22 @@ def test_modes_method_never_claims_convergence():
     assert fast.uncertainty > fast.power() - exact.power()
     assert exact.converged and not fast.converged
     assert not device.solve("fd_modes", spacing=.06, tolerance=.5).converged
+
+
+def test_mode_signs_and_leads_do_not_depend_on_the_window():
+    """TE1 has two equal lobes, so its sign must come from a place on the guide."""
+    from emepy.vector import Vector
+
+    signs = []
+    for box, order, shift in (((2., 1.2), (9, 9), 0.), ((2.6, 1.2), (12, 9), .3), ((2.3, 1.4), (13, 10), -.2)):
+        model = Vector(order, box, symmetry=False, core=1.44, clad=1.44)
+        modes = model.modes(CrossSection.strip(1., x=shift, core=3.48, clad=1.44))
+        ax, ay = model._axes
+        fields = modes.h[: len(ax.k) * sum(ay.nonzero), : modes.count].real.T.reshape(modes.count, len(ax.k), -1)
+        left = ax.values(np.array([shift - .25]), False)[:, 0]
+        middle = ay.values(np.array([0.]), True)[:, 0]
+        odd = 1  # TE1 follows TE0
+        signs.append(np.sign(left @ fields[odd] @ middle))
+    assert signs == [1.] * 3
+    moved = CrossSection.strip(.45, x=.3, core=3.48, clad=1.44)
+    assert moved.centered() == CrossSection.strip(.45, core=3.48, clad=1.44).centered()

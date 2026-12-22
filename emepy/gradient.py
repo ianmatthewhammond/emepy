@@ -23,7 +23,8 @@ class Scattering:
     build turns a sequence of numbers into a Device. It may change any interior
     section or length. The two leads and the ports must stay the same. The
     window is set by the first design and does not move with the parameters, so
-    that results change smoothly.
+    that results change smoothly. Walls can move out by half of margin. A design
+    that breaks the symmetry of the first one needs excitation="all".
     """
 
     def __init__(self, build, x, *, density=6.5, margin=0.5, excitation="te0", step=1e-5):
@@ -43,6 +44,10 @@ class Scattering:
         device = self._device(x)
         if (device.sections[0], device.sections[-1], device.ports, device.wavelength) != self.leads:
             raise ValueError("The parameters must not change the leads, ports or wavelength")
+        for (lo, hi), center, size in zip(device._core(), self.frame.shift, self.frame.core):
+            if max(abs(lo + center), abs(hi + center)) > (size + self.frame.margin) / 2 + 1e-9:
+                raise ValueError("The design outgrew the window of the first one. Start again from here, or pass "
+                                 "a larger margin")
         return _Frame(device, self.frame.shift, self.frame.core, self.frame.margin)
 
     def _solve(self, x):

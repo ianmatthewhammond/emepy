@@ -1,3 +1,4 @@
+import warnings
 import numpy as np
 from typing import Callable
 
@@ -186,7 +187,7 @@ class MSEMpy(ModeSolver):
         from EMpy.modesolvers.FD import VFDModeSolver
 
         if self.PML:
-            raise NotImplementedError("MSEMpy does not implement PML")
+            warnings.warn("MSEMpy has no PML. Its boundaries are perfect conductors", RuntimeWarning, stacklevel=2)
         self.solver = VFDModeSolver(
             self.wl, self.x, self.y, self.epsfunc, self.boundary
         ).solve(self.num_modes, self.accuracy)

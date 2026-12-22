@@ -78,6 +78,15 @@ def test_fixed_leads_are_required():
         power_gradient(lambda p: Device([strip(p[0]), strip(.6), strip(.5)], [.1]), [.5], density=4)
 
 
+def test_designs_must_stay_in_the_first_window():
+    solver = Scattering(lambda p: Device([strip(.5), strip(p[0], p[1]), strip(.5)], [.2]), [.6, 0.], density=4)
+    solver.s([1.0, 0.])
+    with pytest.raises(ValueError, match="outgrew the window"):
+        solver.s([1.2, 0.])
+    with pytest.raises(ValueError, match="excitation"):
+        solver.s([.6, .1])
+
+
 def test_gradient_block():
     body = Graph({"w": "width", "L": "length"})
     body.output(body.add("d", "linear_strip_taper", "w", "w", "L", slices=1, core=3.48, clad=1.44))

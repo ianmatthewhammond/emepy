@@ -14,6 +14,7 @@ import numpy as np
 from scipy.linalg import block_diag, eig
 
 from .materials import Si, SiO2
+from .mode import lower_left_lobe
 from .spectral import cascade, interface, pair_integrals
 from .network import repeat
 from .sections import CrossSection, PixelSection
@@ -173,7 +174,7 @@ class Vector:
             maps = (section.epsilon, section.epsilon.T)
             for even, edges, eps in zip(self.symmetry, (section.x_edges, section.y_edges), maps):
                 if even and not (np.allclose(edges, -edges[::-1]) and np.allclose(eps, eps[::-1])):
-                    raise ValueError("Map is not symmetric. Set symmetry=False on that axis")
+                    raise ValueError("Map is not symmetric. Set symmetry=False on that axis, or excitation=\"all\"")
             if any(
                 2 * max(abs(edges)) > s * (1 + 1e-12)
                 for edges, s in zip((section.x_edges, section.y_edges), self.box)
@@ -335,15 +336,27 @@ class Vector:
             gram = e[:, :n].T @ h[:, :n]
             if np.linalg.norm(gram - np.eye(n), np.inf) > 1.0e-7:
                 raise ValueError("Unresolved guided modal cluster")
-            # Fix the remaining sign by the largest real electric component.
-            j = np.argmax(abs(e[:, :n].real), axis=0)
-            sign = np.where(e[j, np.arange(n)].real < 0, -1.0, 1.0)
+            sign = self._signs(h[:, :n].real)
             e[:, :n] *= sign
             h[:, :n] *= sign
         raw = beta.copy()
         if self.lossless:
             beta[:n] = beta[:n].real
         return _Basis(beta, e, h, n, self, raw)
+
+    def _signs(self, h):
+        ax, ay = self._axes
+        x, y = (np.linspace(-b / 2, b / 2, 2 * int(np.ceil(b / 0.08)) + 1) for b in self.box)
+        cos_x, sin_x = ax.values(x, False), ax.values(x, True)
+        cos_y, sin_y = ay.values(y, False), ay.values(y, True)
+        split = len(cos_x) * len(sin_y)
+        signs = []
+        for v in h.T:
+            parts = (cos_x.T @ v[:split].reshape(len(cos_x), -1) @ sin_y,
+                     sin_x.T @ v[split:].reshape(len(sin_x), -1) @ cos_y)
+            field = max(parts, key=lambda f: np.max(abs(f)))
+            signs.append(-1.0 if field.flat[lower_left_lobe(x, y, field)] < 0 else 1.0)
+        return np.array(signs)
 
     def _check(self, s, left, right):
         if not np.isfinite(s).all():
