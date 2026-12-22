@@ -6,6 +6,7 @@ imported when a component is read.
 """
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 import warnings
 
 import numpy as np
@@ -26,6 +27,18 @@ class Level:
     order: int
     sidewall_angle: float = 0.0
     width_to_z: float = 0.0
+
+    @cached_property
+    def _tree(self):
+        import shapely
+
+        return shapely.STRtree(getattr(self.geometry, "geoms", [self.geometry]))
+
+    def cut(self, line):
+        """Parts of a line inside the layer. A layer of vias can hold thousands of shapes."""
+        found = [self._tree.geometries[i].intersection(line) for i in self._tree.query(line)]
+        return [part for piece in found for part in getattr(piece, "geoms", [piece])
+                if not part.is_empty and part.length > 1e-6]
 
 
 @dataclass(frozen=True)
@@ -49,12 +62,7 @@ class Layout:
         ymin, ymax = -1e6, 1e6
         line = shapely.LineString([(x, ymin), (x, ymax)])
         for level in sorted(self.levels, key=lambda v: -v.order):
-            cut = level.geometry.intersection(line)
-            spans = [
-                tuple(sorted((part.bounds[1], part.bounds[3])))
-                for part in getattr(cut, "geoms", [cut])
-                if not part.is_empty and part.length > 1e-6
-            ]
+            spans = [tuple(sorted((part.bounds[1], part.bounds[3]))) for part in level.cut(line)]
             for lo, hi in sorted(spans):
                 if only is not None and not lo - 1e-3 <= only <= hi + 1e-3:
                     continue
@@ -200,6 +208,10 @@ def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None
     """
     from gdsfactory.pdk import get_layer_stack, get_layer_tuple
 
+    from gdsfactory.component import Component
+
+    if not isinstance(component, Component):
+        raise ValueError("Expected a gdsfactory Component. Place an all-angle component in one first")
     stack = get_layer_stack() if layer_stack is None else layer_stack
     optical = [p for p in component.ports if p.port_type == "optical" and (ports is None or p.name in ports)]
     turned = [p.name for p in optical if round(p.orientation) % 360 not in (0, 180)]
