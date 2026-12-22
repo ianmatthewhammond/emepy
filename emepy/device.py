@@ -20,7 +20,7 @@ class Result:
     for the vector method. For the fd_modes method it is an estimate of the power
     outside the retained modes, which no refinement has confirmed. converged is
     therefore only ever true for the vector method. leads holds the first and
-    last cross-section.
+    last cross-section. symmetry says on which axes only even modes were kept.
     """
 
     s: np.ndarray
@@ -32,6 +32,7 @@ class Result:
     neff: np.ndarray
     history: list = field(default_factory=list)
     leads: tuple = ()
+    symmetry: tuple = (False, False)
 
     @property
     def within_tolerance(self):
@@ -222,7 +223,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
     k = 2 * np.pi / device.wavelength
     leads = [layer.beta[: layer.count].real / k for layer in (best.layers[0], best.layers[-1])]
     return Result(best.s, _ports(*ports(best)), device.wavelength, "vector", uncertainty, tolerance,
-                  np.concatenate(leads), history)
+                  np.concatenate(leads), history, symmetry=best.layers[0].model.symmetry)
 
 
 def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, closure="dual", mode_buffer=0):
