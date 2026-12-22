@@ -21,9 +21,9 @@ Any component whose optical ports all face west or east, with each side's ports 
 | Layout feature | Treatment |
 |---|---|
 | Sloped sidewalls | Stairs with `sidewall_steps` levels |
-| Curved or tapered outlines | Uniform slices, halved until powers settle |
+| Curved or tapered outlines | Uniform slices, halved until powers settle. Slices also end at every corner and turning point |
 | Partial etches and slabs | Each level of the stack is extruded on its own |
-| Different material below and above | Supported. The higher index becomes the background |
+| Different material below, beside and above | Supported within `clearance` of the waveguide. The highest index becomes the background. Air fills any gap above, with a warning |
 | Layers far from the waveguide | Left out beyond `clearance`, with a warning |
 | Lossy materials, biased layers | Rejected |
 
@@ -31,7 +31,7 @@ Slicing replaces a slanted wall with steps. This is a poor model for S-bends wit
 
 ## Ports
 
-Results use the modes of each port's own waveguide, numbered from the fundamental, such as `o1@0`. A lead with several waveguides is solved as a whole and then changed to the modes of each waveguide. If neighbors still couple at the ports, those modes no longer describe the lead, and the mismatch is added to `uncertainty`.
+Results use the modes of each port's own waveguide, numbered from the fundamental, such as `o1@0`. Set `port_modes` to report more than one. That solves for all modes, which is slower than the default for one. A lead with several waveguides is solved as a whole and then changed to the modes of each waveguide. If neighbors still couple at the ports, those modes no longer describe the lead, and the mismatch is added to `uncertainty`.
 
 ## Speed
 

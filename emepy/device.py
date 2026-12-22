@@ -21,7 +21,7 @@ class Result:
     for the vector method. For the fd_modes method it is an estimate of the power
     outside the retained modes, which no refinement has confirmed. converged is
     therefore only ever true for the vector method. leads holds the first and
-    last cross-section.
+    last cross-section. symmetry says on which axes only even modes were kept.
     """
 
     s: np.ndarray
@@ -33,6 +33,7 @@ class Result:
     neff: np.ndarray
     history: list = field(default_factory=list)
     leads: tuple = ()
+    symmetry: tuple = (False, False)
 
     @property
     def within_tolerance(self):
@@ -267,7 +268,7 @@ def _vector_run(frame, model):
         c, names, missing = np.eye(sum(counts)), _names(*counts), 0.0
         neff = [end.beta[: end.count].real / k for end in ends.values()]
     return SimpleNamespace(s=c @ solution.s @ c.T, names=names, neff=np.concatenate(neff), missing=missing,
-                           to_ports=c, solution=solution)
+                           to_ports=c, solution=solution, symmetry=model.symmetry)
 
 
 def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=(3, 4, 5, 6.5, 8, 10),
@@ -329,7 +330,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         previous = solution
     if best is None:
         raise ValueError(f"No usable solution. Last problem: {history[-1].get('error')}")
-    return Result(best.s, best.names, device.wavelength, "vector", uncertainty, tolerance, best.neff, history)
+    return Result(best.s, best.names, device.wavelength, "vector", uncertainty, tolerance, best.neff, history,
+                  symmetry=best.symmetry)
 
 
 def _solve_modes(device, tolerance, *, num_modes=1, spacing=0.03, margin=0.8, closure="dual", mode_buffer=0,

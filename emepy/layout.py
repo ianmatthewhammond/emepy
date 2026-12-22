@@ -72,7 +72,11 @@ class Layout:
                 yield Block((lo + inset, hi - inset), (float(z0), float(z1)), level.index)
 
     def _cuts(self):
-        """Positions where the outline jumps, which must fall between slices."""
+        """Positions where the outline jumps, turns or reverses, which must fall between slices.
+
+        Without the last two, a hole or tooth shorter than a slice could be
+        missed at every slice length that is tried.
+        """
         jumps = set()
         for level in self.levels:
             for polygon in getattr(level.geometry, "geoms", [level.geometry]):
@@ -80,8 +84,27 @@ class Layout:
                     p = np.asarray(ring.coords)
                     flat = (abs(np.diff(p[:, 0])) < 1e-6) & (abs(np.diff(p[:, 1])) > 1e-3)
                     jumps.update(np.round(p[:-1][flat, 0], 6).tolist())
+                    # Ignore steps of the drawing grid.
+                    q = np.asarray(ring.simplify(0.005).coords)[:-1]
+                    before, after = q - np.roll(q, 1, axis=0), np.roll(q, -1, axis=0) - q
+                    turn = np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0],
+                                      np.sum(before * after, axis=1))
+                    corner = (abs(turn) > np.radians(15)) | np.any(before * after < 0, axis=1)
+                    jumps.update(np.round(q[corner, 0], 6).tolist())
         start, end = self.span
         return [start, *sorted(v for v in jumps if start + 1e-6 < v < end - 1e-6), end]
+
+    def _stepped(self):
+        """Whether all edges run along or across x, so that slices are exact."""
+        import shapely
+
+        for level in self.levels:
+            for polygon in getattr(level.geometry, "geoms", [level.geometry]):
+                for ring in (polygon.exterior, *polygon.interiors):
+                    step = abs(np.diff(shapely.get_coordinates(ring), axis=0))
+                    if np.any(np.min(step, axis=1) > 1e-6):
+                        return False
+        return True
 
     def device(self, slice_length=0.5):
         """Cut into uniform sections no longer than slice_length."""
@@ -107,11 +130,16 @@ class Layout:
         ]
         return Device([leads[0], *sections, leads[1]], lengths, self.wavelength, ports)
 
-    def solve(self, method="vector", *, tolerance=0.01, slice_length=0.5, min_slice=0.05, excitation="te0",
+    def solve(self, method="vector", *, tolerance=0.01, slice_length=0.5, min_slice=0.05, excitation=None,
               **options):
-        """Solve, then halve the slices until the port powers settle as well."""
+        """Solve, then halve the slices until the port powers settle as well.
+
+        excitation is that of Device.solve. The default is "te0" for one mode
+        per port. With several port_modes it is "all", because "te0" would skip
+        some of them and renumber the rest.
+        """
         if method == "vector":
-            options["excitation"] = excitation
+            options["excitation"] = excitation or ("te0" if self.port_modes == 1 else "all")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             result = self.device(slice_length).solve(method, tolerance=tolerance, **options)
@@ -121,19 +149,21 @@ class Layout:
                 options.update(densities=(last["density"],), margin=last["margin"])
             else:
                 options.update(spacing=0.7 * options.get("spacing", 0.03), refine=False)
-            base, settled = result.uncertainty, False
+            base, settled = result.uncertainty, self._stepped()
             coarse = self.device(slice_length)
             while not settled and slice_length / 2 >= min_slice * (1 - 1e-9):
                 slice_length /= 2
                 fine = self.device(slice_length)
                 if fine == coarse:
-                    settled = True
-                    break
+                    continue
                 finer = fine.solve(method, tolerance=tolerance, **options)
                 change = float(np.max(abs(abs(finer.s) ** 2 - abs(result.s) ** 2)))
                 note = dict(finer.history[-1], slice_length=slice_length, change=change)
                 result = replace(finer, history=result.history + [note], uncertainty=max(base, change))
                 coarse, settled = fine, change <= tolerance
+            if not settled:
+                result.uncertainty = max(result.uncertainty, 2 * tolerance)
+                result.history[-1]["error"] = "Slices did not settle above min_slice"
         if not result.within_tolerance:
             warnings.warn(
                 f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
@@ -196,7 +226,7 @@ def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None
         key = get_layer_tuple(_layer(level))
         zmin, zmax = sorted((level.zmin, level.zmin + level.thickness))
         if key in everywhere:
-            claddings.append((name, zmin, zmax, level.material))
+            claddings.append((level.mesh_order, zmin, zmax, level.material))
             continue
         # Evaluate the layer expression of this level alone. Several levels can
         # share one output layer, so merged output polygons would mix them.
@@ -220,27 +250,45 @@ def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None
         kept.append(Level(name, geometry, zmin, zmax, _index(level.material, wavelength, indices),
                           level.mesh_order, level.sidewall_angle, level.width_to_z))
 
-    # The claddings that touch the guiding layers fill everything else.
-    middle = (bottom + top) / 2
-    around = {}
-    for name, zmin, zmax, material in claddings:
-        for side, z in (("below", bottom - 1e-3), ("beside", middle), ("above", top + 1e-3)):
-            if zmin <= z <= zmax:
-                around[side] = _index(material, wavelength, indices)
-    if "beside" not in around or "below" not in around:
-        raise ValueError("The stack needs wafer-wide layers below and around the waveguide")
-    background = max(around.values())
-    blocks = []
-    if around["below"] != background:
-        blocks.append(Block((None, None), (None, bottom), around["below"]))
-    if around["beside"] != background:
-        blocks.append(Block((None, None), (bottom, None), around["beside"]))
+    regions = _claddings(claddings, bottom, top, clearance, lambda m: _index(m, wavelength, indices))
+    background = max(index for *_, index in regions)
+    blocks = [Block((None, None), (lo, hi), index) for lo, hi, index in regions if index != background]
 
     found = tuple((p.name, side, float(p.center[1]), float(p.width)) for side in ("left", "right") for p in sides[side])
     layout = Layout(tuple(kept), tuple(blocks), background, found, tuple(span), wavelength, sidewall_steps, port_modes)
     if skipped:
         warnings.warn(f"Left out layers far from the waveguide: {skipped}", stacklevel=2)
     return layout
+
+
+def _claddings(layers, bottom, top, clearance, index):
+    """Uniform layers from clearance below the waveguide to clearance above it, as (low, high, index).
+
+    Where wafer-wide layers overlap, the lowest mesh order wins. The outer two
+    regions have no limit.
+    """
+    low, high = bottom - clearance, top + clearance
+    cuts = sorted({low, high, *(z for _, *ends, _ in layers for z in ends if low < z < high)})
+    regions = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        if hi - lo < 1e-6:
+            continue
+        middle = (lo + hi) / 2
+        here = [v for v in layers if v[1] <= middle <= v[2]]
+        if here:
+            value = index(min(here, key=lambda v: v[0])[3])
+        elif lo < top:
+            raise ValueError(f"The stack needs wafer-wide layers below and around the waveguide. "
+                             f"Nothing fills {lo:g} to {hi:g} µm")
+        else:
+            warnings.warn(f"The stack has nothing above {lo:g} µm. Using air there", stacklevel=3)
+            value = 1.0
+        if regions and regions[-1][2] == value:
+            regions[-1][1] = hi
+        else:
+            regions.append([lo, hi, value])
+    regions[0][0] = regions[-1][1] = None
+    return regions
 
 
 def _polygons(region, dbu):

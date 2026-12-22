@@ -88,21 +88,23 @@ _NESTED = {
     "loop": dict(
         inputs=["state", "..."], input_names=["state", "..."], output="state",
         summary="Apply a graph repeatedly. Its first input is the state, and its output replaces it.",
-        options=dict(body={"help": "Graph for one step", "required": True},
+        options=dict(body={"help": "Graph for one step. In JSON {\"$graph\": recipe}", "required": True},
                      count={"help": "Number of steps, 0 or more", "required": True}),
     ),
     "sweep": dict(
         inputs=["..."], input_names=["..."], output="series",
         summary=("Evaluate a graph at several values of one of its inputs. The other inputs come from "
                  "this node, in order. Parts that do not depend on the swept input run once."),
-        options=dict(body={"help": "Graph to evaluate", "required": True},
+        options=dict(body={"help": "Graph to evaluate. In JSON {\"$graph\": recipe}", "required": True},
                      over={"help": "Name of the swept input", "required": True},
                      values={"help": "List of values", "required": True}),
     ),
     "finite_difference_gradient": dict(
         inputs=["..."], input_names=["..."], output="derivatives",
-        summary="Centered differences of a graph's scalar output. The inputs are the graph's inputs, in order.",
-        options=dict(body={"help": "Graph with one scalar output", "required": True},
+        summary=("Centered differences of a graph's scalar output. The inputs are the graph's inputs, in order. A "
+                 "solve block in it can refine differently on each side, so use steps that change the output by "
+                 "more than its tolerance."),
+        options=dict(body={"help": "Graph with one scalar output. In JSON {\"$graph\": recipe}", "required": True},
                      wrt={"help": "Names of the inputs to vary", "required": True},
                      step={"help": "Change in each input, in its own unit", "default": 1e-4}),
     ),
@@ -215,6 +217,12 @@ def _pack(value):
     return value
 
 
+def _holds_reference(value):
+    if isinstance(value, dict):
+        return bool({"$ref", "$graph"} & set(value)) or any(map(_holds_reference, value.values()))
+    return isinstance(value, list) and any(map(_holds_reference, value))
+
+
 def _unpack(value):
     if isinstance(value, dict) and set(value) == {"$graph"}:
         return Graph._load(value["$graph"])
@@ -247,6 +255,8 @@ class Graph:
                 value = Ref(_name(value.name))
             else:
                 value = json.loads(_encode(value))
+                if _holds_reference(value):
+                    raise ValueError(f"{name}: $ref and $graph can only be the whole value of {key}, not a part of it")
             clean[key] = value
         node = Node(name, _name(op), tuple(refs), clean)
         missing = [r for r in node.needs if _name(r) not in names]
@@ -297,6 +307,9 @@ class Graph:
 
     @staticmethod
     def _check_options(node, op, attrs, kinds):
+        if "wavelength" in kinds.values() and "wavelength" in op.option_kinds and "wavelength" not in attrs:
+            raise TypeError(f'{node.name} ignores the wavelength of this graph. Set its wavelength option, for '
+                            f'example to {{"$ref": "{next(k for k, v in kinds.items() if v == "wavelength")}"}}')
         for key, value in attrs.items():
             kind, allowed = op.option_kinds.get(key), op.choices.get(key)
             if isinstance(value, Ref):
@@ -308,7 +321,10 @@ class Graph:
                 raise TypeError(f'{node.name}: {key} is text. To read it from the graph use {{"$ref": "{value}"}}')
 
     def pinned(self, ops=None):
-        """The same recipe with every default written out, so later changes to defaults cannot alter it."""
+        """The same recipe with its defaults written out, so later changes to defaults cannot alter it.
+
+        Options that are None by default, such as the built-in materials, stay unset.
+        """
         registry, result = _registry(ops), Graph(self.inputs)
         for node in self.nodes:
             attrs = {k: v.pinned(ops) if isinstance(v, Graph) else v for k, v in node.attrs.items()}

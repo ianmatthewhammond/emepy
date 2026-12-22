@@ -70,6 +70,8 @@ def test_gradient_through_a_sax_circuit(backend):
     x = jnp.array([.62, .7, .15])
     model = scattering_model(build, x, density=4)
     device = sax_component(model, x)
+    with pytest.raises(ValueError, match="solved at 1.55"):
+        sax_component(model, x, wavelength=1.31)
     # Two reflecting devices form a cavity, so internal feedback matters.
     netlist = dict(
         instances=dict(first="device", second="device"),
