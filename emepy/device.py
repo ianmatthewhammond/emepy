@@ -338,8 +338,7 @@ def _mismatch(new, old):
     keeps moving in that case. Two decaying fields fit to 1 - ((a-b)/(a+b))².
     """
     def loss(solution):
-        k = 2 * np.pi / solution.layers[0].model.wavelength * solution.layers[0].model.clad
-        decay = np.array([np.sqrt(max(b.beta[0].real ** 2 - k**2, 0.0)) if b.count else 0.0 for b in solution.layers])
+        decay = np.array([np.sqrt(max(b.beta[0].real ** 2 - b.cutoff**2, 0.0)) if b.count else 0.0 for b in solution.layers])
         a, b = decay[:-1], decay[1:]
         return ((a - b) / np.maximum(a + b, 1e-12)) ** 2
 
@@ -353,10 +352,8 @@ def _reach(solution):
     2.5 decay lengths, where the power density is below 1%, up to 2 µm. Widening
     the window tests whether more is needed.
     """
-    model = solution.layers[0].model
-    k = 2 * np.pi / model.wavelength
-    beta = min(solution.layers[i].beta[0].real for i in (0, -1))
-    return float(min(2.5 / np.sqrt(beta**2 - (k * model.clad) ** 2), 2.0))
+    decay = min(np.sqrt(b.beta[0].real ** 2 - b.cutoff**2) for b in (solution.layers[0], solution.layers[-1]))
+    return float(min(2.5 / decay, 2.0))
 
 
 def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=(3, 4, 5, 6.5, 8, 10),
