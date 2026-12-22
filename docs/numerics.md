@@ -1,6 +1,6 @@
 # EMEPy CPU solver
 
-This solver handles reciprocal, isotropic, lossless waveguides with propagating modes on a common grid. Light that the retained modes cannot carry has to be approximated. Check `power_uncertainty` after each solve before relying on a result.
+This solver handles reciprocal, isotropic, lossless waveguides with propagating modes on a common grid. Light that the retained modes cannot carry has to be approximated. Check `missing_light` after each solve before relying on a result.
 
 ## A minimal device
 
@@ -13,7 +13,7 @@ device = EME(layers, num_periods=3)
 network = device.propagate()
 print(ModelTools.compute(network, {"left0": 1})["right0"])
 print(device.s_parameters()[0])
-print(device.power_uncertainty, device.flux_gain, device.propagation_gain)
+print(device.missing_light, device.method_difference, device.flux_gain, device.propagation_gain)
 for d in device.diagnostics:
     print(d["singular"], d["unmatched"], d["e_residual"], d["h_residual"])
 monitor = device.add_monitor("yz", components=["Hy"], grid_z=[0., .1, .3])
@@ -41,10 +41,25 @@ Normalization preserves the supplied complex phase. For FD modes, activation fir
 
 A few guided modes cannot match the fields on both sides of a step. The solver has two passive ways to treat the remainder.
 
-- `method="dual"`, the default, keeps that light in the retained modes. It averages two lossless projected scattering operators in flux coordinates. Each is 2P−I for an orthogonal projector onto a graph of a directional overlap, so the average is contractive. It tends to overestimate transmission at abrupt steps.
+- `method="dual"`, the default, keeps that light in the retained modes. It averages two lossless projected scattering operators in flux coordinates. Each is 2P−I for an orthogonal projector onto a graph of a directional overlap, so the average never creates power, but it can lose some. It tends to overestimate transmission at abrupt steps.
 - `method="admittance"` absorbs that light at each junction. It tends to underestimate transmission, and the loss builds up over many junctions.
 
-`power_uncertainty` is the largest difference between the two in any port-to-port power. A warning is raised when it exceeds `tolerance`, 0.01 by default. This is an indicator and not a proven error bound.
+Both are passive for the idealized modes that the solver fits to the sampled fields. The sampled fields themselves can still show gain with many modes on a coarse grid. `flux_gain` measures that, and a warning is raised above 1.001.
+
+### How far to trust a result
+
+`missing_light` estimates, for light entering in each port, the power fraction that leaves the retained modes. At every junction it takes the part of the field that the next modes cannot reproduce. It adds these parts as fields along the device, each with the phase of light at grazing angle in the cladding. They add up in a steep section and cancel in a gradual one. A warning is raised above `tolerance`, 0.01 by default.
+
+`method_difference` is the largest difference in port power between the two methods. **It is not a convergence test.** Thinner slices make each junction weaker, so the two methods approach each other even when both are wrong:
+
+| 0.5 to 1.0 µm taper | True loss | Error of `dual` | `missing_light` |
+|---|---:|---:|---:|
+| 0.02 µm long, 64 slices | 0.105 | 0.104 | 0.145 |
+| 0.5 µm long, 100 slices | 0.040 | 0.040 | 0.135 |
+| 2 µm long, 40 slices | 0.002 | 0.002 | 0.044 |
+| 10 µm long, 80 slices | 0.000 | 0.000 | 0.004 |
+
+`missing_light` is an estimate and not a bound. It ignores reflections, usually overstates the error, and does not see errors in the effective index, which shift the stop band of a grating. For a firm answer raise `num_modes` until powers settle, or use a full-vector solver.
 
 Transmission of the fundamental mode at 1.55 µm for a 0.22 µm thick strip with indices 3.48 and 1.44, one retained mode:
 
