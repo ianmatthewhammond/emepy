@@ -58,6 +58,8 @@ def test_coupler_matches_supermode_theory():
     even, odd = whole.neff[:2]
     crossed = np.sin(np.pi * (even - odd) * length / 1.55) ** 2
     assert result.power("o3@0", "o1@0") + result.power("o4@0", "o1@0") == pytest.approx(1, abs=.01)
+    # Coarser runs pass the maximum and agree on 0.991.
+    assert result.power("o4@0", "o1@0") == pytest.approx(.940, abs=.01)
     powers = sorted([result.power("o3@0", "o1@0"), result.power("o4@0", "o1@0")])
     np.testing.assert_allclose(powers, sorted([crossed, 1 - crossed]), atol=.05)
 
