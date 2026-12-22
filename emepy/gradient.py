@@ -50,9 +50,9 @@ class Scattering:
                                  "a larger margin")
         return _Frame(device, self.frame.shift, self.frame.core, self.frame.margin)
 
-    def _solve(self, x):
+    def _solve(self, x, waves=False):
         frame = self._frame(np.asarray(x, float))
-        return frame, _vector_run(frame, self.model)
+        return frame, _vector_run(frame, self.model, waves=waves)
 
     def s(self, x):
         return self._solve(x)[1].s
@@ -60,7 +60,7 @@ class Scattering:
     def pullback(self, x, seed):
         """Gradient of real(sum(seed * S)) with one solve, for any number of parameters."""
         x = np.asarray(x, float)
-        frame, solved = self._solve(x)
+        frame, solved = self._solve(x, waves=True)
         c = solved.to_ports
         layers = len(frame.device.lengths)
         bars = [None] * layers

@@ -9,6 +9,7 @@ Table of Contents
 
    devices
    bends
+   gratings
    graphs
    layout
    gradients
