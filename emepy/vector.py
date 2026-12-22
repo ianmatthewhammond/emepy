@@ -334,7 +334,10 @@ class Vector:
         if np.min(abs(beta)) < 1.0e-6 * k0:
             raise ValueError("Channel near cutoff. Increase the transverse order or change the box")
         cutoff = k0 * self._escape(section)
-        guided = (beta.real > cutoff) & (abs(beta.imag) < self.guided_tol * k0)
+        # Radiation loses light. A mode that seems to gain some is a guided one
+        # that the basis does not resolve well yet.
+        loss = beta.imag / k0
+        guided = (beta.real > cutoff) & (loss < self.guided_tol) & (loss > -5 * self.guided_tol)
         # A finite basis can give a wave that travels forward a slightly negative
         # decay. Only turn around waves that really decay backward.
         beta[(beta.real + beta.imag < 0) & ~guided] *= -1
