@@ -1,6 +1,7 @@
 """One description of a device, solved to a requested accuracy."""
 
 from dataclasses import dataclass, field, replace
+from functools import partial
 from time import perf_counter
 from types import SimpleNamespace
 import warnings
@@ -342,25 +343,28 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
 
         k = 2 * np.pi / device.wavelength
         if ports:
-            s, names, missing = _to_ports(solution.s, ports, counts, overlap, transpose=True)
+            to_ports = partial(_to_ports, ports=ports, leads=counts, overlap=overlap, transpose=True)
+            s, names, missing = to_ports(solution.s)
             history[-1]["port_overlap_error"] = missing
             neff = [solved[p.section].beta[: p.modes].real / k for p in ports]
         else:
+            to_ports = None
             s, names, missing = solution.s, _names(*counts), 0.0
             neff = [end.beta[: end.count].real / k for end in ends.values()]
         history[-1]["seconds"] = round(perf_counter() - start, 3)
         return SimpleNamespace(s=s, names=names, neff=np.concatenate(neff), missing=missing, symmetry=even,
-                               solution=solution)
+                               solution=solution, to_ports=lambda v: to_ports(v)[0] if ports else v)
 
     def compare(new, old):
         note = history[-1]
         note["change"] = _change(new.s, old.s)
         note["fringes"] = _fringes(new.solution, old.solution)
         note["mismatch"] = _mismatch(new.solution, old.solution)
-        note["gain"] = max(0.0, float(np.linalg.norm(new.s, 2) ** 2 - 1))
+        # Modes of neighboring ports overlap, so only the whole leads show gain.
+        note["gain"] = max(0.0, float(np.linalg.norm(new.solution.s, 2) ** 2 - 1))
         worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
-        if worst <= tolerance and max(layer.count for layer in new.layers) > 1:
-            note["beating"] = _change(_one_step_further(new, old), new.s)
+        if worst <= tolerance and max(layer.count for layer in new.solution.layers) > 1:
+            note["beating"] = _change(new.to_ports(_one_step_further(new.solution, old.solution)), new.s)
             worst = max(worst, note["beating"])
         return worst
 
