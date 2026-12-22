@@ -34,14 +34,16 @@ Use the higher-index cladding as the background. Materials are lossless and isot
 
 ## Choosing a method
 
-| | `method="vector"` (default) | `method="modes"` |
+| | `method="vector"` (default) | `method="fd_modes"` |
 |---|---|---|
 | Fields | Complete full-vector basis, open boundaries | A few finite difference modes |
 | Light outside those modes | Included | Approximated |
-| Accuracy | Refines itself until port powers settle within `tolerance` | Reports the spread between two approximations |
+| Accuracy | Refines itself until port powers settle within `tolerance` | Estimates the light it misses. Never reports `converged` |
 | Cost | Grows quickly with the width and height of the window | Moderate on wide sections |
 
-`uncertainty` is the largest change in any port power during the last checks. For the vector method these are a finer basis and a wider window. It is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false.
+For the vector method, `uncertainty` is the largest change in any port power when the basis became finer and the window wider. That is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false.
+
+For the fd_modes method, `uncertainty` estimates the power outside the retained modes. Nothing has been refined to confirm it, so `converged` stays false even when the estimate is small. Compare with the vector method before relying on the result.
 
 `excitation="te0"` skips modes that the fundamental quasi-TE mode cannot couple to in a symmetric device. It is much faster, and ports are then numbered among the remaining modes.
 
