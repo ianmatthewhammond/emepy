@@ -4,7 +4,13 @@ import numpy as np
 
 
 def _windows(axis, edges, sine):
-    return np.stack([axis.interval(a, b, sine)[0] for a, b in zip(edges, edges[1:])])
+    out = np.stack([axis.interval(a, b, sine)[0] for a, b in zip(edges, edges[1:])])
+    # Material at the edge of the window continues through the absorber. It
+    # would otherwise end there, and a slab would reflect light.
+    for side, (cell, edge) in enumerate(((0, edges[0]), (-1, edges[-1]))):
+        if abs(abs(edge) - axis.span / 2) < 1e-9:
+            out[cell] = out[cell] + axis.sides[sine][side]
+    return out
 
 
 def project(model, section, bars=None, *, xp=np, epsilon=None):

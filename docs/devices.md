@@ -30,7 +30,7 @@ rib = CrossSection(
 )
 ```
 
-Use the higher-index cladding as the background. Materials are lossless and isotropic. Bends are not modeled.
+Slabs and claddings without limits continue past the solver window, so light can leave along them. Use the higher-index cladding as the background. Materials are lossless and isotropic. Bends are not modeled.
 
 ## Choosing a method
 
