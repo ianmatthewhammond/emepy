@@ -398,7 +398,7 @@ def _reach(solution):
     return float(min(2.5 / decay, 2.0))
 
 
-def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=(3, 4, 5, 6.5, 8, 10),
+def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=None,
                   max_size=1500):
     """Raise harmonics per micrometer until powers settle, then widen the window.
 
@@ -409,8 +409,12 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
     excitation="te0" keeps only modes that the fundamental quasi-TE mode can
     couple to, using each axis on which the whole device is symmetric. It gives
     the same TE0 powers in less time, and the remaining ports are renumbered.
-    max_size bounds the number of basis functions and so the run time.
+    max_size bounds the number of basis functions and so the run time. densities
+    are 3 to 10 by default. Bends start at 5, because the false decay of a
+    coarse basis hides their loss.
     """
+    if densities is None:
+        densities = (5, 6.5, 8, 10) if any(s.curvature for s in device.sections) else (3, 4, 5, 6.5, 8, 10)
     if excitation not in ("all", "te0"):
         raise ValueError('excitation is "all" or "te0"')
     history = []

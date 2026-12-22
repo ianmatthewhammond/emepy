@@ -30,7 +30,8 @@ In coordinates that follow the curve, Maxwell's equations are those of a straigh
 |---|---|
 | Slab bends against Bessel functions, radius 2 and 3 µm | Index within 0.004, loss rate within 12% |
 | 0.6 by 0.3 µm guide of index 2.4, 90° at 4 µm | 0.782. Meep gives 0.787 at 20 pixels per µm |
-| The same at 2.5 µm | 0.561. Meep gives 0.585 and 0.573 at 16 and 24 pixels per µm, still falling |
+| Silicon strip of 0.5 by 0.22 µm, 90° at 2 µm | 0.982. Meep gives 0.984 at 25 and 35 pixels per µm |
+| The 0.6 by 0.3 µm guide at 2.5 µm | 0.561. Meep gives 0.585 and 0.573 at 16 and 24 pixels per µm, still falling |
 
 ## Limits
 
