@@ -43,7 +43,7 @@ catalog(produces="modes")  # every mode solver with a complete basis
 | Layout | `component`, `slice_layout`, `solve_layout` | Start from a gdsfactory component by name |
 | Modes | `strip_modes`, `vector_modes`, `fd_modes`, `interface`, `guided_interface`, `propagate`, `cascade`, `repeat` | Build a custom solver. You are responsible for convergence |
 | Circuit | `result_network`, `cascade`, `repeat`, `ports` | Reuse solved devices as elements |
-| Study | `sweep`, `finite_difference_gradient`, `loop` | Run another graph many times |
+| Study | `sweep`, `finite_difference_gradient`, `power_gradient`, `loop` | Run another graph many times |
 
 `strip_modes` and `vector_modes` return complete mode sets that `interface` matches exactly. `fd_modes` returns a few modes, and `guided_interface` has to approximate the rest of the light. A graph that connects them the wrong way fails when it is compiled.
 

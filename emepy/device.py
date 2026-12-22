@@ -1,7 +1,6 @@
 """One description of a device, solved to a requested accuracy."""
 
 from dataclasses import dataclass, field, replace
-from functools import partial
 from time import perf_counter
 from types import SimpleNamespace
 import warnings
@@ -171,14 +170,13 @@ def _names(left, right):
     return tuple([f"left@{i}" for i in range(left)] + [f"right@{i}" for i in range(right)])
 
 
-def _to_ports(s, ports, leads, overlap, *, transpose=False):
-    """Change from modes of whole leads to modes of single waveguides.
+def _port_matrix(ports, leads, overlap):
+    """Express modes of single waveguides in the modes of the whole leads.
 
     leads holds the number of modes on each side. overlap(side, port) returns
     the amplitude of each lead mode in each mode of the waveguide. The third
     result is the largest power fraction of a waveguide mode that the lead
     modes miss, which grows when neighboring waveguides couple at the lead.
-    transpose is for modes normalized without a complex conjugate.
     """
     rows, names, missing = [], [], 0.0
     offset = dict(left=0, right=leads[0])
@@ -191,8 +189,7 @@ def _to_ports(s, ports, leads, overlap, *, transpose=False):
         rows.append(row)
         missing = max(missing, float(np.max(abs(1 - np.sum(abs(row) ** 2, axis=1)))))
         names += [f"{port.name}@{k}" for k in range(port.modes)]
-    c = np.vstack(rows)
-    return (c if transpose else c.conj()) @ s @ c.T, tuple(names), missing
+    return np.vstack(rows), tuple(names), missing
 
 
 def _reason(history):
@@ -213,6 +210,71 @@ def _change(a, b):
     if a.shape != b.shape:
         return 1.0
     return float(np.max(abs(abs(a) ** 2 - abs(b) ** 2)))
+
+
+@dataclass(frozen=True)
+class _Frame:
+    """A device in solver coordinates, with a window that can be kept fixed."""
+
+    device: Device
+    shift: tuple
+    core: tuple
+    margin: float
+
+    @classmethod
+    def around(cls, device, margin):
+        (x0, x1), (y0, y1) = device._core()
+        return cls(device, (-(x0 + x1) / 2, -(y0 + y1) / 2), (x1 - x0, y1 - y0), margin)
+
+    @property
+    def box(self):
+        return tuple(size + 2 * self.margin for size in self.core)
+
+    def sections(self):
+        return [s.shifted(*self.shift) for s in self.device.sections]
+
+    def ports(self):
+        return [replace(p, section=p.section.shifted(*self.shift)) for p in self.device.ports]
+
+    def model(self, density, excitation):
+        from .vector import Vector
+
+        sections, box, padding = self.sections(), self.box, 0.5
+        even = (False, False)
+        if excitation == "te0":
+            drawn = {*sections, *(p.section for p in self.ports())}
+            even = tuple(map(all, zip(*(_even(s, box) for s in drawn))))
+        top = [int(np.ceil(density * (b + 2 * padding))) for b in box]
+        order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
+        background = sections[0].background
+        # A weaker absorber reflects light that a grating or a step radiates.
+        return Vector(order=order, box=box, padding=padding, stretch=4.0, symmetry=even, height=self.core[1],
+                      wavelength=self.device.wavelength, core=background, clad=background)
+
+
+def _vector_run(frame, model):
+    """Solve at one resolution. to_ports maps lead modes to the reported ports."""
+    sections, ports = frame.sections(), frame.ports()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        solution = model.solve(sections, frame.device.lengths)
+        ends = dict(left=solution.layers[0], right=solution.layers[-1])
+        solved = {p.section: model.modes(p.section) for p in ports}
+    counts = [end.count for end in ends.values()]
+    k = 2 * np.pi / model.wavelength
+
+    def overlap(side, port):
+        alone, end = solved[port.section], ends[side]
+        return alone.e[:, : alone.count].T @ end.h[:, : end.count]
+
+    if ports:
+        c, names, missing = _port_matrix(ports, counts, overlap)
+        neff = [solved[p.section].beta[: p.modes].real / k for p in ports]
+    else:
+        c, names, missing = np.eye(sum(counts)), _names(*counts), 0.0
+        neff = [end.beta[: end.count].real / k for end in ends.values()]
+    return SimpleNamespace(s=c @ solution.s @ c.T, names=names, neff=np.concatenate(neff), missing=missing,
+                           to_ports=c, solution=solution, symmetry=model.symmetry)
 
 
 def _fringes(new, old):
@@ -308,56 +370,23 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
     the same TE0 powers in less time, and the remaining ports are renumbered.
     max_size bounds the number of basis functions and so the run time.
     """
-    from .vector import Vector
-
     if excitation not in ("all", "te0"):
         raise ValueError('excitation is "all" or "te0"')
-    sections, ports, core = device._centered()
-    background = sections[0].background
     history = []
 
     def run(density, margin):
-        box = tuple(size + 2 * margin for size in core)
-        even = (False, False)
-        if excitation == "te0":
-            drawn = {*sections, *(p.section for p in ports)}
-            even = tuple(map(all, zip(*(_even(s, box) for s in drawn))))
-        padding = 0.5
-        top = [int(np.ceil(density * (b + 2 * padding))) for b in box]
-        order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
-        nx, ny = (n if e else n + 1 for n, e in zip(order, even))
-        size = 2 * nx * ny
+        frame = _Frame.around(device, margin)
+        model = frame.model(density, excitation)
+        size = len(model._geometry[1])
         if size > max_size:
             return None
         start = perf_counter()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            # A weaker absorber reflects light that a grating or a step radiates.
-            model = Vector(order=order, box=box, padding=padding, stretch=4.0, symmetry=even, height=core[1],
-                           wavelength=device.wavelength, core=background, clad=background)
-            solution = model.solve(sections, device.lengths)
-            ends = dict(left=solution.layers[0], right=solution.layers[-1])
-            counts = [end.count for end in ends.values()]
-            solved = {p.section: model.modes(p.section) for p in ports}
+        solved = _vector_run(frame, model)
         history.append(dict(density=density, margin=margin, size=size))
-
-        def overlap(side, port):
-            alone, end = solved[port.section], ends[side]
-            return alone.e[:, : alone.count].T @ end.h[:, : end.count]
-
-        k = 2 * np.pi / device.wavelength
-        if ports:
-            to_ports = partial(_to_ports, ports=ports, leads=counts, overlap=overlap, transpose=True)
-            s, names, missing = to_ports(solution.s)
-            history[-1]["port_overlap_error"] = missing
-            neff = [solved[p.section].beta[: p.modes].real / k for p in ports]
-        else:
-            to_ports = None
-            s, names, missing = solution.s, _names(*counts), 0.0
-            neff = [end.beta[: end.count].real / k for end in ends.values()]
+        if device.ports:
+            history[-1]["port_overlap_error"] = solved.missing
         history[-1]["seconds"] = round(perf_counter() - start, 3)
-        return SimpleNamespace(s=s, names=names, neff=np.concatenate(neff), missing=missing, symmetry=even,
-                               solution=solution, to_ports=lambda v: to_ports(v)[0] if ports else v)
+        return solved
 
     def compare(new, old):
         note = history[-1]
@@ -369,7 +398,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
         if worst <= tolerance and max(layer.count for layer in new.solution.layers) > 1:
             others = _other_beats(new.solution, old.solution)
-            note["beating"] = max(_change(new.to_ports(s), new.s) for s in others)
+            note["beating"] = max(_change(new.to_ports @ s @ new.to_ports.T, new.s) for s in others)
             worst = max(worst, note["beating"])
         return worst
 
@@ -499,10 +528,10 @@ def _modes_once(device, spacing, num_modes, margin, closure, mode_buffer):
             (ea, ha), (eb, hb) = traces(alone[port.name]), traces(lead)
             return (ha.conj().T @ eb + ea.conj().T @ hb).conj() / 2
 
-        s, names, missing = _to_ports(s, ports, counts, overlap)
+        c, names, missing = _port_matrix(ports, counts, overlap)
+        s = c.conj() @ s @ c.T
         # Amplitudes of the lead modes in each port mode can add up in phase.
-        split = np.split(np.sqrt(eme.missing_light), counts[:1])
-        gap = max(float(np.max((abs(overlap(p.side, p)[: p.modes]) @ split[p.side == "right"]) ** 2)) for p in ports)
+        gap = float(np.max((abs(c) @ np.sqrt(eme.missing_light)) ** 2))
         gap = max(gap, missing)
         neff = [np.real([m.neff for m in alone[p.name][: p.modes]]) for p in ports]
     note = dict(num_modes=num_modes, grid=[len(x), len(y)], seconds=round(perf_counter() - start, 3),

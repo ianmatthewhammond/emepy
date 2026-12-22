@@ -195,7 +195,7 @@ class Vector:
             maps = (section.epsilon, section.epsilon.T)
             for even, edges, eps in zip(self.symmetry, (section.x_edges, section.y_edges), maps):
                 if even and not (np.allclose(edges, -edges[::-1]) and np.allclose(eps, eps[::-1])):
-                    raise ValueError("Map is not symmetric. Set symmetry=False on that axis")
+                    raise ValueError("Map is not symmetric. Set symmetry=False on that axis, or excitation=\"all\"")
             if any(
                 2 * max(abs(edges)) > s * (1 + 1e-12)
                 for edges, s in zip((section.x_edges, section.y_edges), self.box)
@@ -488,8 +488,8 @@ class Vector:
         dl = self._pullback(sections, lengths, seed, consume)
         return maps, dl
 
-    def _pullback(self, sections, lengths, seed, consume):
-        sol = self.solve(sections, lengths)
+    def _pullback(self, sections, lengths, seed, consume, sol=None):
+        sol = self.solve(sections, lengths) if sol is None else sol
         seed = np.asarray(seed)
         if seed.shape != sol.s.shape or not np.isfinite(seed).all():
             raise ValueError("Need one finite complex weight for every S entry")

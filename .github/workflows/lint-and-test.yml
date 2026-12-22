@@ -61,3 +61,20 @@ jobs:
       # gplugins shares this environment in practice, so check that both install.
       - run: pip install '.[layout,test]' 'gplugins[sax]>=2.1'
       - run: pytest -o addopts= -m layout --durations=5
+
+  circuits:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        extra: [sax, simphony]
+    env:
+      JAX_ENABLE_X64: "1"
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install '.[${{ matrix.extra }},test]'
+      - run: pytest -o addopts= tests/test_jax.py ${{ matrix.extra == 'simphony' && 'tests/test_simphony.py' || '' }}
