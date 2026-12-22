@@ -188,8 +188,7 @@ def _other_beats(new, old):
 
     Beating between modes makes power swing with length. Two runs near a maximum
     can agree although the phase between the modes still moves. Each index moves
-    by its last change again, and neighboring ones by another quarter of the
-    largest change in opposite directions. In a coupler, up to 44% of a change
+    by its last change again, and by another quarter of that up or down in turn. In a coupler, up to 44% of a change
     was found to be a change of the difference.
     """
     from .spectral import cascade
@@ -201,7 +200,7 @@ def _other_beats(new, old):
             if id(a) not in moved:
                 n, beta = min(a.count, b.count), a.beta.copy()
                 step = (a.beta[:n] - b.beta[:n]).real
-                beta[:n] += step + sign * np.max(abs(step), initial=0.0) / 4 * (-1.0) ** np.arange(n)
+                beta[:n] += step + sign * abs(step) / 4 * (-1.0) ** np.arange(n)
                 moved[id(a)] = replace(a, beta=beta)
         out.append(cascade([moved[id(a)] for a in new.layers], new.lengths).s)
     return out
