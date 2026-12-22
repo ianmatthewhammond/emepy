@@ -129,3 +129,46 @@ def test_pinned_recipes_and_named_ports():
     old, new = (ask("run", recipe=r, inputs=inputs)["outputs"] for r in (recipe, pinned))
     assert old == new and new["open"]["ports"][0] == "left@0"
     assert len(new["half"]["s"]) == new["half"]["left"] + new["half"]["right"]
+
+
+def test_every_output_needs_its_own_evidence():
+    """One good solve must not vouch for the outputs beside it."""
+    def node(name, op, refs, **attrs):
+        return dict(name=name, op=op, refs=refs, attrs=attrs)
+
+    index = dict(core=3.48, clad=1.44)
+    coarse = dict(order=[2, 2], **index)
+    body = dict(schema=1, inputs=[["a", "width"], ["L", "length"]], outputs=["d"], nodes=[
+        node("d", "linear_strip_taper", ["a", "a", "L"], slices=1, **index)])
+    nodes = [
+        node("section", "strip", ["a"], **index), node("guide", "segment", ["section", "L"]),
+        node("good", "solve", ["guide"], excitation="te0", tolerance=.02), node("T", "power", ["good"]),
+        node("ma", "strip_modes", ["a"], **coarse), node("mb", "strip_modes", ["b"], **coarse),
+        node("bad", "interface", ["ma", "mb"]),
+        node("link", "result_network", ["good"]), node("two", "cascade", ["link", "link"]),
+        node("slope", "power_gradient", ["a", "L"], body={"$graph": body}, wrt=["L"], density=2.),
+    ]
+    inputs = [["a", "width"], ["b", "width"], ["L", "length"]]
+    answers = {}
+    for outputs in (["T", "guide"], ["T", "bad"], ["T", "two"], ["slope"]):
+        recipe = dict(schema=1, inputs=inputs, nodes=nodes, outputs=outputs)
+        answers[outputs[-1]] = ask("run", recipe=recipe, inputs=dict(a=.5, b=.9, L=.3))
+    assert answers["guide"]["verified"] and answers["guide"]["unconfirmed"] == []
+    for name in ("bad", "two", "slope"):
+        assert not answers[name]["verified"] and answers[name]["unconfirmed"] == [name]
+
+
+def test_sweep_example_shows_nested_recipes():
+    example = ask("examples")["sweep"]
+    answer = ask("run", recipe=example["recipe"], inputs=example["inputs"])
+    assert len(answer["outputs"]["curve"]["T"]) == 2 and answer["verified"]
+    assert "$graph" in ask("blocks", produces="series")["sweep"]["options"]["body"]["help"]
+
+
+def test_modules_cannot_print_into_the_answers(tmp_path):
+    (tmp_path / "noisy.py").write_text("print('hello')\ndef setup():\n    print('again')\n")
+    import os
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), *filter(None, sys.path)])}
+    done = subprocess.run([sys.executable, "-m", "emepy", "--load", "noisy", '{"op": "help"}'], text=True,
+                          capture_output=True, env=env)
+    assert json.loads(done.stdout)["ok"] and "again" in done.stderr

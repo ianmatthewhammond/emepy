@@ -18,20 +18,21 @@ Without an argument it reads one request per line and answers each on one line. 
 | `help`, `examples`, `kinds` | | What exists, and working recipes |
 | `blocks` | `accepts`, `produces` | Blocks with inputs, output, options and defaults |
 | `check` | `recipe` | The kind of every value and any renamed blocks, or the first problem. Runs no solver |
-| `pin` | `recipe` | The same recipe with every default written out, so it keeps its meaning when defaults change |
-| `run` | `recipe`, `inputs` | Outputs, `verified`, `checks` and `warnings` |
+| `pin` | `recipe` | The same recipe with its defaults written out, so it keeps its meaning when defaults change |
+| `run` | `recipe`, `inputs` | Outputs, `verified`, `unconfirmed`, `checks` and `warnings` |
 | `solve` | `device` and options of `Device.solve` | One result and `verified` |
 
 ## Trusting an answer
 
-`verified` is true only if every solve in the recipe confirmed its own convergence. That includes solves inside sweeps.
+`verified` is true only if every solve in the recipe confirmed its own convergence, including solves inside sweeps, and every output rests on such a solve. `unconfirmed` lists the outputs that do not.
 
 - `solve` and `solve_layout` check themselves. If they miss their tolerance, `verified` is false and `checks` names the node.
 - `solve` and `solve_layout` with `method="fd_modes"` estimate the light their few modes miss, but cannot confirm it. `verified` stays false and `ok` is at best null.
 - A solver assembled from modes and interfaces has no built-in convergence test, so its `ok` is null and `verified` is false. Repeat it with a finer basis or compare it with `solve`.
+- Networks, circuits and slopes are never confirmed, even when they start from solved devices. Joining devices drops the light between them that no kept mode carries, and slopes depend on a fixed resolution or a step size.
 - `ok` is false when a network creates power, which means the basis is too coarse.
 
-Convergence is not the same as being right about the device. Materials, layer thickness and slicing still come from the recipe.
+Convergence is not the same as being right about the device. Materials and layer thickness still come from the recipe. So does the number of slices of a `linear_strip_taper`, so raise it until powers settle. `solve_layout` refines its own slices.
 
 ## Model Context Protocol
 

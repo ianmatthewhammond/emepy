@@ -9,6 +9,7 @@ Requests and answers are JSON objects, so no Python is needed. Every answer to
 """
 
 import argparse
+from contextlib import redirect_stdout
 from importlib import import_module
 import json
 import multiprocessing
@@ -103,8 +104,47 @@ def _audit(name, value):
     return None
 
 
+# Values that no solve has confirmed. A whole-device solve starts a new chain of
+# evidence, and everything assembled from modes or networks has none.
+_UNCONFIRMED = {"modes", "guided", "network", "ports", "derivatives"}
+_PLAIN = {"width", "length", "wavelength", "index", "section", "device", "layout"}
+
+
+def _confirmed(program, checks, path=""):
+    """Which values of a program rest only on solves that confirmed themselves, by name."""
+    found = {}
+    for name, kind in program.inputs.items():
+        found[name] = "plain" if kind in _PLAIN else "no"
+    for node, _, _ in program.plan:
+        kind = program.kinds[node.name]
+        given = {found[k] for k in node.needs}
+        here = f"{path}{node.name}"
+        body = node.attrs.get("body")
+        if kind in _UNCONFIRMED or "no" in given:
+            state = "no"
+        elif kind == "result":
+            state = "yes" if checks.get(here, {}).get("ok") is True else "no"
+        elif isinstance(body, Graph):
+            inner = Program(body)
+            states = _confirmed(inner, checks, here + "/")
+            worst = {states[k] for k in inner.outputs}
+            state = "no" if "no" in worst else "yes" if "yes" in worst | given else "plain"
+        elif "yes" in given:
+            state = "yes"
+        else:
+            # Geometry needs no evidence. Any other value came from somewhere unknown.
+            state = "plain" if kind in _PLAIN else "no"
+        found[node.name] = state
+    return found
+
+
 def run(recipe, inputs=None):
-    """Run a recipe. verified is true only if every solve confirmed its own convergence."""
+    """Run a recipe.
+
+    verified is true only if every solve confirmed its own convergence and
+    every output rests on such a solve. unconfirmed lists the outputs that do
+    not.
+    """
     checks = {}
 
     def observe(name, value):
@@ -116,10 +156,14 @@ def run(recipe, inputs=None):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        outputs = Program(_recipe(recipe)).run(dict(inputs or {}), observe)
+        program = Program(_recipe(recipe))
+        outputs = program.run(dict(inputs or {}), observe)
+    states = _confirmed(program, checks)
+    unconfirmed = [name for name in outputs if states[name] == "no"]
     return dict(
         outputs=encode(outputs),
-        verified=bool(checks) and all(c["ok"] is True for c in checks.values()),
+        verified=bool(checks) and not unconfirmed and all(c["ok"] is True for c in checks.values()),
+        unconfirmed=unconfirmed,
         checks=encode(list(checks.values())),
         warnings=sorted({str(w.message) for w in caught}),
     )
@@ -175,6 +219,29 @@ EXAMPLES = {
             outputs=["T"],
         ),
     ),
+    "sweep": dict(
+        about="Another recipe run at several values of one input. The other inputs follow in the order of the body.",
+        inputs=dict(wl=1.55, narrow=0.5, wide=0.6),
+        recipe=dict(
+            schema=1,
+            inputs=[["wl", "wavelength"], ["narrow", "width"], ["wide", "width"]],
+            nodes=[dict(name="curve", op="sweep", refs=["wl", "narrow", "wide"], attrs=dict(
+                over="length", values=[0.5, 1.0],
+                body={"$graph": dict(
+                    schema=1,
+                    inputs=[["wl", "wavelength"], ["narrow", "width"], ["wide", "width"], ["length", "length"]],
+                    nodes=[
+                        dict(name="shape", op="linear_strip_taper", refs=["narrow", "wide", "length"],
+                             attrs=dict(slices=2, core=3.48, clad=1.44, wavelength={"$ref": "wl"})),
+                        dict(name="solved", op="solve", refs=["shape"], attrs=dict(excitation="te0", tolerance=0.02)),
+                        dict(name="T", op="power", refs=["solved"], attrs={}),
+                    ],
+                    outputs=["T"],
+                )},
+            ))],
+            outputs=["curve"],
+        ),
+    ),
     "gdsfactory_component": dict(
         about="A component of the active PDK by name. Needs the layout extra and an activated PDK.",
         inputs=dict(wl=1.55),
@@ -224,10 +291,12 @@ def handle(request):
 
 
 def _load(modules):
-    for name in modules:
-        module = import_module(name)
-        if hasattr(module, "setup"):
-            module.setup()
+    # Answers go to standard output, so anything a module prints must not.
+    with redirect_stdout(sys.stderr):
+        for name in modules:
+            module = import_module(name)
+            if hasattr(module, "setup"):
+                module.setup()
 
 
 def _child(connection, request, modules):
