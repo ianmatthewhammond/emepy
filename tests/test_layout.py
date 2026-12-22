@@ -133,6 +133,8 @@ def test_unsupported_components_explain_why(name, message):
 
 def test_lossy_or_unknown_materials():
     straight = gf.components.straight(length=2)
+    with pytest.raises(ValueError, match="all-angle"):
+        from_component(gf.components.straight_all_angle(length=2), indices=INDICES)
     with pytest.raises(ValueError, match="lossless"):
         from_component(straight, indices={"si": 3.4 + .1j, "sio2": 1.44})
     heater = gf.components.straight_heater_metal(length=30)
