@@ -198,3 +198,19 @@ def test_waves_with_a_slightly_negative_decay_stay_forward():
         result = device.solve(excitation="te0", densities=(9.5,), margin=.8, max_size=1000)
     assert result.power() == pytest.approx(.984, abs=.003)
     assert np.linalg.norm(result.s, 2) < 1.002
+
+
+def test_slabs_continue_past_the_window():
+    """Ribs used to gain ports as the window grew, because their slab ended at its edge."""
+    def rib(width):
+        return CrossSection([Block((None, None), (0., .09), 3.48),
+                             Block((-width / 2, width / 2), (0., .22), 3.48)], 1.44)
+
+    result = Device([rib(.5), rib(.8)], []).solve(excitation="te0")
+    assert result.converged and result.ports == ("left@0", "right@0")
+    assert result.power() == pytest.approx(.988, abs=.003)
+    from emepy.vector import slab_index
+    # A symmetric 220 nm silicon slab, from the dispersion relation.
+    n, k, d = slab_index(np.array([-1., 0., .22, 1.]), [1.44**2, 3.48**2, 1.44**2], 1.55), 2 * np.pi / 1.55, .22
+    inside, outside = k * np.sqrt(3.48**2 - n**2), k * np.sqrt(n**2 - 1.44**2)
+    assert np.tan(inside * d / 2) == pytest.approx(outside / inside, rel=.01)

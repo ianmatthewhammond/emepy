@@ -11,7 +11,7 @@ from functools import cached_property
 from types import SimpleNamespace
 
 import numpy as np
-from scipy.linalg import block_diag, eig
+from scipy.linalg import block_diag, eig, eigh_tridiagonal
 
 from .materials import Si, SiO2
 from .mode import lower_left_lobe
@@ -40,6 +40,7 @@ class _Basis:
     count: int
     model: object
     raw_beta: np.ndarray  # eigenvalues before the guided part is made real
+    cutoff: float  # light with a lower propagation constant escapes sideways
 
     @property
     def decay(self):
@@ -53,6 +54,22 @@ class _Basis:
         return ("vector", m.order, m.box, m.symmetry, m.wavelength, m.padding, m.stretch)
 
 
+def slab_index(edges, epsilon, wavelength, points=1200, reach=2.0):
+    """Largest effective index of a layered slab whose outer layers go on forever."""
+    lowest = np.sqrt(max(epsilon[0], epsilon[-1]))
+    if np.max(epsilon) <= lowest**2 * (1 + 1e-12):
+        return float(lowest)
+    z = np.linspace(edges[0] - reach, edges[-1] + reach, points)
+    step = z[1] - z[0]
+    # Average each cell so that thin layers keep their optical thickness.
+    fine = z[:, None] + step * (np.arange(8) - 3.5) / 8
+    values = np.asarray(epsilon)[np.clip(np.searchsorted(edges, fine) - 1, 0, len(epsilon) - 1)].mean(axis=1)
+    k = 2 * np.pi / wavelength
+    top = eigh_tridiagonal(k**2 * values - 2 / step**2, np.full(points - 1, 1 / step**2), eigvals_only=True,
+                           select="i", select_range=(points - 1, points - 1))[0]
+    return float(max(lowest, np.sqrt(max(top, 0.0)) / k))
+
+
 class _Axis:
     def __init__(self, indices, span, padding, stretch):
         self.span = span
@@ -62,16 +79,20 @@ class _Axis:
         self.norm = np.sqrt(np.where(self.nonzero, 2.0, 1.0) / self.full)
         # Trigonometric functions start at the left corner. The absorbing
         # stretch is quadratic in distance into the cladding extension.
-        self.mass = {}
+        self.mass, self.sides = {}, {}
         for sine in (True, False):
             n = sum(self.nonzero) if sine else len(indices)
             matrix = np.eye(n)
+            self.sides[sine] = [self.interval(a, a + padding, sine)[0] if padding else np.zeros((n, n))
+                                for a in (-self.full / 2, span / 2)]
             if stretch:
                 t, w = np.polynomial.legendre.leggauss(len(indices) + 12)
                 u = (1 + t) / 2
-                for sign in (-1, 1):
+                for side, sign in enumerate((-1, 1)):
                     v = self.values(sign * (span / 2 + padding * u), sine)
-                    matrix = matrix + 1j * (v * (w * padding * u * u * stretch / 2)) @ v.T
+                    absorbed = 1j * (v * (w * padding * u * u * stretch / 2)) @ v.T
+                    self.sides[sine][side] = self.sides[sine][side] + absorbed
+                    matrix = matrix + absorbed
             self.mass[sine] = matrix
 
     def values(self, x, sine):
@@ -312,7 +333,8 @@ class Vector:
         k0 = 2 * np.pi / self.wavelength
         if np.min(abs(beta)) < 1.0e-6 * k0:
             raise ValueError("Channel near cutoff. Increase the transverse order or change the box")
-        guided = (beta.real > k0 * self.clad) & (abs(beta.imag) < self.guided_tol * k0)
+        cutoff = k0 * self._escape(section)
+        guided = (beta.real > cutoff) & (abs(beta.imag) < self.guided_tol * k0)
         # A finite basis can give a wave that travels forward a slightly negative
         # decay. Only turn around waves that really decay backward.
         beta[(beta.real + beta.imag < 0) & ~guided] *= -1
@@ -345,7 +367,21 @@ class Vector:
         if self.lossless:
             beta[:n] = beta[:n].real
             beta = beta.real + 1j * np.maximum(beta.imag, 0)
-        return _Basis(beta, e, h, n, self, raw)
+        return _Basis(beta, e, h, n, self, raw, cutoff)
+
+    def _escape(self, section):
+        """Highest effective index of light that can leave the window, along a slab for example."""
+        section = self._rects(section)
+        if not isinstance(section, PixelSection):
+            return self.clad
+        eps, found = section.epsilon, [self.clad]
+        for edges, lines, span in ((section.y_edges, (eps[0], eps[-1]), self.box[0]),
+                                   (section.x_edges, (eps[:, 0], eps[:, -1]), self.box[1])):
+            across = section.x_edges if edges is section.y_edges else section.y_edges
+            for end, line in zip((across[0], across[-1]), lines):
+                if abs(abs(end) - span / 2) < 1e-9:
+                    found.append(slab_index(edges, line, self.wavelength))
+        return max(found)
 
     def _signs(self, h):
         ax, ay = self._axes
