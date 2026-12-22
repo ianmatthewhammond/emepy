@@ -66,6 +66,14 @@ class CrossSection:
         blocks = tuple(Block(move(b.x, dx), move(b.y, dy), b.index) for b in self.blocks)
         return CrossSection(blocks, self.background)
 
+    def centered(self):
+        """The same section with the middle of its core at the origin."""
+        spans = [[v for b in self.blocks if b.index > self.background for v in getattr(b, k) if v is not None]
+                 for k in "xy"]
+        if not all(spans):
+            raise ValueError("The section has no core above the background index")
+        return self.shifted(*(-(min(v) + max(v)) / 2 for v in spans))
+
     def pixels(self, box, background=None):
         """Exact map of this section inside a centered window (width, height)."""
         if background is not None and not np.isclose(background, self.background, rtol=1e-12):
