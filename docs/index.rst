@@ -12,6 +12,7 @@ Table of Contents
    graphs
    layout
    gradients
+   agents
    numerics
    examples
 

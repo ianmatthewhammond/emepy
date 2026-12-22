@@ -1,0 +1,311 @@
+"""A plain-data interface to EMEPy for agents and other programs.
+
+Requests and answers are JSON objects, so no Python is needed. Every answer to
+"run" carries the checks that say how far to trust it.
+
+    python -m emepy '{"op": "blocks", "produces": "result"}'
+    python -m emepy < requests.jsonl
+    python -m emepy --mcp
+"""
+
+import argparse
+from importlib import import_module
+import json
+import multiprocessing
+import os
+import sys
+from typing import Any
+import warnings
+
+import numpy as np
+
+from . import __version__
+from .device import Device, Result
+from .graph import Graph, Program, catalog, kinds
+
+GAIN_LIMIT = 1.005
+
+
+def encode(value):
+    """Turn any value of a graph into plain data. Complex numbers become [real, imaginary]."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, (float, np.floating)):
+        return float(value) if np.isfinite(value) else None
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, (complex, np.complexfloating)):
+        return [float(value.real), float(value.imag)]
+    if isinstance(value, np.ndarray):
+        return encode(np.stack([value.real, value.imag], -1).tolist() if np.iscomplexobj(value) else value.tolist())
+    if isinstance(value, dict):
+        return {str(k): encode(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [encode(v) for v in value]
+    if hasattr(value, "data") and callable(value.data):
+        return encode(value.data())
+    if hasattr(value, "s") and hasattr(value, "left"):
+        sides = [v if isinstance(v, int) else len(v.beta) for v in (value.left, value.right)]
+        return dict(s=encode(np.asarray(value.s)), left=sides[0], right=sides[1])
+    if hasattr(value, "beta"):
+        return dict(beta=encode(np.asarray(value.beta)[: value.count]), modes=int(value.count))
+    return repr(value)
+
+
+def _recipe(data):
+    return Graph.from_json(data) if isinstance(data, str) else Graph._load(data)
+
+
+def _problem(error):
+    return dict(type=type(error).__name__, message=str(error), notes=list(getattr(error, "__notes__", [])))
+
+
+def check(recipe):
+    """Check every connection and option of a recipe without running it."""
+    program = Program(_recipe(recipe))
+    return dict(
+        inputs=program.inputs,
+        outputs={name: program.kinds[name] for name in program.outputs},
+        nodes=[dict(name=node.name, block=node.op, gives=program.kinds[node.name]) for node, _, _ in program.plan],
+    )
+
+
+def _audit(name, value):
+    """The evidence for one node, or None when it carries no solution."""
+    if isinstance(value, Result):
+        found = dict(node=name, ok=value.converged, uncertainty=value.uncertainty, tolerance=value.tolerance)
+        if not value.converged:
+            found["advice"] = "Raise tolerance, simplify the device, or read the history of the result"
+        return found
+    if type(value).__name__ == "Ports":
+        gain = float(np.linalg.norm(value.s, 2) ** 2)
+        found = dict(node=name, ok=None if gain <= GAIN_LIMIT else False, max_gain=gain)
+        found["advice"] = (
+            "Convergence was not checked. Repeat with a higher order, a larger box and, for tapers, more slices"
+            if gain <= GAIN_LIMIT else "Power is created. The basis is too coarse for this device"
+        )
+        return found
+    return None
+
+
+def run(recipe, inputs=None):
+    """Run a recipe. verified is true only if every solve confirmed its own convergence."""
+    program = Program(_recipe(recipe))
+    checks = {}
+
+    def observe(name, value):
+        found = _audit(name, value)
+        if found is not None:
+            found["solves"] = checks.get(name, {}).get("solves", 0) + 1
+            # Keep the least convincing solve of each node in a sweep.
+            checks[name] = max(checks.get(name, found), found, key=_doubt) | dict(solves=found["solves"])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        outputs = program.run(dict(inputs or {}), observe)
+    return dict(
+        outputs=encode(outputs),
+        verified=bool(checks) and all(c["ok"] is True for c in checks.values()),
+        checks=encode(list(checks.values())),
+        warnings=sorted({str(w.message) for w in caught}),
+    )
+
+
+def _doubt(found):
+    return ({True: 0, None: 1, False: 2}[found["ok"]], found.get("uncertainty", found.get("max_gain", 0)))
+
+
+def solve(device, **options):
+    """Solve plain device data, as from Device.data()."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = Device(**device).solve(**options)
+    return dict(result=encode(result), verified=result.converged)
+
+
+EXAMPLES = {
+    "taper": dict(
+        about="A strip taper with material dispersion, solved to a tolerance.",
+        inputs=dict(wl=1.55, narrow=0.5, wide=0.8, length=4.0),
+        recipe=dict(
+            schema=1,
+            inputs=[["wl", "wavelength"], ["narrow", "width"], ["wide", "width"], ["length", "length"]],
+            nodes=[
+                dict(name="si", op="material", refs=["wl"], attrs=dict(name="si")),
+                dict(name="oxide", op="material", refs=["wl"], attrs=dict(name="sio2")),
+                dict(name="shape", op="taper", refs=["narrow", "wide", "length"],
+                     attrs=dict(slices=8, core={"$ref": "si"}, clad={"$ref": "oxide"}, wavelength={"$ref": "wl"})),
+                dict(name="solved", op="solve", refs=["shape"], attrs=dict(excitation="te0", tolerance=0.01)),
+                dict(name="T", op="result_power", refs=["solved"], attrs={}),
+            ],
+            outputs=["T"],
+        ),
+    ),
+    "custom_solver": dict(
+        about="A solver assembled from modes, interfaces and propagation. Convergence is up to you.",
+        inputs=dict(outer=0.46, inner=0.54, gap=0.159),
+        recipe=dict(
+            schema=1,
+            inputs=[["outer", "width"], ["inner", "width"], ["gap", "length"]],
+            nodes=[
+                dict(name="a", op="strip_modes", refs=["outer"], attrs=dict(order=[8, 7])),
+                dict(name="b", op="strip_modes", refs=["inner"], attrs=dict(order=[8, 7])),
+                dict(name="enter", op="interface", refs=["a", "b"], attrs={}),
+                dict(name="middle", op="propagate", refs=["b", "gap"], attrs={}),
+                dict(name="leave", op="interface", refs=["b", "a"], attrs={}),
+                dict(name="half", op="star", refs=["enter", "middle"], attrs={}),
+                dict(name="whole", op="star", refs=["half", "leave"], attrs={}),
+                dict(name="open", op="ports", refs=["whole"], attrs={}),
+                dict(name="T", op="power", refs=["open"], attrs={}),
+            ],
+            outputs=["T"],
+        ),
+    ),
+    "gdsfactory_component": dict(
+        about="A component of the active PDK by name. Needs the layout extra and an activated PDK.",
+        inputs=dict(wl=1.55),
+        recipe=dict(
+            schema=1,
+            inputs=[["wl", "wavelength"]],
+            nodes=[
+                dict(name="drawn", op="component", refs=["wl"],
+                     attrs=dict(component="coupler_straight", settings=dict(length=5, gap=0.3),
+                                indices=dict(si=3.476, sio2=1.444))),
+                dict(name="solved", op="solve_layout", refs=["drawn"], attrs=dict(tolerance=0.02)),
+            ],
+            outputs=["solved"],
+        ),
+    ),
+}
+
+
+def _operations():
+    return {
+        "help": (lambda: dict(version=__version__, operations=sorted(_operations()), start=(
+            "Read examples, then blocks and kinds. Use check before run. Trust a number only if verified is true."
+        )), "What this interface offers"),
+        "blocks": (lambda accepts=None, produces=None: catalog(accepts=accepts, produces=produces),
+                   "Available blocks, optionally by the kind they accept or produce"),
+        "kinds": (kinds, "Kinds of value that connect blocks"),
+        "examples": (lambda: EXAMPLES, "Working recipes with inputs"),
+        "check": (check, "Check a recipe without running it"),
+        "run": (run, "Run a recipe with inputs"),
+        "solve": (solve, "Solve plain device data directly"),
+    }
+
+
+def handle(request):
+    """Answer one request. Never raises, so a bad request cannot stop a session."""
+    try:
+        if not isinstance(request, dict) or not isinstance(request.get("op"), str):
+            raise ValueError('A request is an object with an "op", such as {"op": "help"}')
+        arguments = {k: v for k, v in request.items() if k != "op"}
+        operations = _operations()
+        if request["op"] not in operations:
+            raise ValueError(f"Unknown op {request['op']!r}. Choose from {sorted(operations)}")
+        return dict(ok=True, answer=operations[request["op"]][0](**arguments))
+    except Exception as error:  # reported to the caller
+        return dict(ok=False, error=_problem(error))
+
+
+def _load(modules):
+    for name in modules:
+        module = import_module(name)
+        if hasattr(module, "setup"):
+            module.setup()
+
+
+def _child(connection, request, modules):
+    # Printed output must not mix with the JSON answers of the parent.
+    os.dup2(2, 1)
+    _load(modules)
+    connection.send(handle(request))
+
+
+def handle_within(request, seconds=None, modules=()):
+    """Answer in a separate process, and stop it when the time is up."""
+    if seconds is None:
+        return handle(request)
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_child, args=(sender, request, tuple(modules)), daemon=True)
+    process.start()
+    sender.close()
+    try:
+        if receiver.poll(seconds):
+            return receiver.recv()
+        message = f"Stopped after {seconds:g} s. Use a looser tolerance, fewer slices or a smaller device"
+        return dict(ok=False, error=dict(type="TimeoutError", message=message, notes=[]))
+    except EOFError:
+        return dict(ok=False, error=dict(type="ProcessError", message="The solver process ended early", notes=[]))
+    finally:
+        process.kill()
+        process.join()
+
+
+def mcp_server(seconds=600, modules=()):
+    """Offer the same operations as tools over the Model Context Protocol."""
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer("emepy", instructions=(
+        "Simulate photonic devices with eigenmode expansion. Dimensions are in micrometers. Start with examples "
+        "and list_blocks, then check_recipe, then run_recipe. Report a number as reliable only if verified is true."
+    ))
+
+    def answer(op, **arguments):
+        return handle_within(dict(op=op, **arguments), seconds if op in ("run", "solve") else None, modules)
+
+    @server.tool()
+    def examples() -> dict[str, Any]:
+        """Working recipes with inputs. Read this first."""
+        return answer("examples")
+
+    @server.tool()
+    def list_blocks(accepts: str | None = None, produces: str | None = None) -> dict[str, Any]:
+        """Solver blocks with their inputs, options and defaults, optionally by the kind of value."""
+        return answer("blocks", accepts=accepts, produces=produces)
+
+    @server.tool()
+    def list_kinds() -> dict[str, Any]:
+        """Kinds of value that connect blocks, with units."""
+        return answer("kinds")
+
+    @server.tool()
+    def check_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
+        """Check every connection and option of a recipe without running it."""
+        return answer("check", recipe=recipe)
+
+    @server.tool()
+    def run_recipe(recipe: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+        """Run a recipe. verified says whether every solve confirmed its own convergence."""
+        return answer("run", recipe=recipe, inputs=inputs)
+
+    return server
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m emepy", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("request", nargs="?", help="One JSON request. Without it, read one per line from stdin")
+    parser.add_argument("--time-limit", type=float, metavar="SECONDS", help="Stop any request that takes longer")
+    parser.add_argument("--load", action="append", default=[], metavar="MODULE",
+                        help="Import a module that registers blocks or activates a PDK. Its setup() is called if present")
+    parser.add_argument("--mcp", action="store_true", help="Serve tools over MCP on stdin and stdout")
+    options = parser.parse_args(argv)
+    _load(options.load)
+    if options.mcp:
+        mcp_server(options.time_limit or 600, options.load).run()
+        return 0
+    failed = False
+    for line in [options.request] if options.request else sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            request = json.loads(line)
+        except json.JSONDecodeError as error:
+            reply = dict(ok=False, error=_problem(error))
+        else:
+            reply = handle_within(request, options.time_limit, options.load)
+        failed |= not reply["ok"]
+        print(json.dumps(reply, allow_nan=False), flush=True)
+    return int(failed)

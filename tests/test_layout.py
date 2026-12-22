@@ -104,3 +104,12 @@ def test_component_from_a_recipe():
     bad.output(bad.add("x", "component", "wl", component="warp_drive"))
     with pytest.raises(ValueError, match="warp_drive"):
         bad.run(wl=1.55)
+
+
+def test_agent_example():
+    from emepy.agent import EXAMPLES, handle
+
+    example = EXAMPLES["gdsfactory_component"]
+    reply = handle(dict(op="run", recipe=example["recipe"], inputs=example["inputs"]))
+    assert reply["ok"], reply
+    assert reply["answer"]["verified"] and len(reply["answer"]["outputs"]["solved"]["ports"]) == 4

@@ -31,9 +31,30 @@ EMEPy needs Python 3.11 or newer. Optional features have their own extras:
 | `emepy[jax]` | JAX functions with gradients |
 | `emepy[sax]` | Circuits with SAX |
 | `emepy[simphony]` | Circuits with Simphony. Pins an older SAX, so do not combine it with `sax` |
+| `emepy[mcp]` | Tools for agents over the Model Context Protocol |
 | `emepy[mpi]` | Parallel mode solving |
 | `emepy[tidy3d]` | Tidy3D mode solver |
 | `emepy[test]` | Test suite |
+
+## A first device
+
+```python
+from emepy import CrossSection, Device
+
+strip = lambda width: CrossSection.strip(width, 0.22, core=3.48, clad=1.44)
+device = Device([strip(0.46), strip(0.54), strip(0.46)], [0.159], wavelength=1.55)
+result = device.solve(excitation="te0")
+print(result.power(), result.uncertainty)
+```
+
+| To | Read |
+| --- | --- |
+| Describe and solve a device | [Devices](docs/devices.md) |
+| Solve a gdsfactory component | [Layouts](docs/layout.md) |
+| Build your own solver from blocks | [Graphs](docs/graphs.md) |
+| Optimize a design, or use JAX, SAX or Simphony | [Gradients and circuits](docs/gradients.md) |
+| Let an agent run simulations | [Agents](docs/agents.md) |
+| Work with modes, monitors and periodic stacks | [Numerics](docs/numerics.md) |
 
 ## Docs
 
