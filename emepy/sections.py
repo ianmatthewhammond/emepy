@@ -124,7 +124,8 @@ class PixelSection:
     """Centers are implicit. epsilon[i,j] fills x interval i and y interval j.
 
     Pass the physical edges, including both outer edges, in micrometers.
-    Outside that rectangle the solver uses its homogeneous cladding.
+    Outside that rectangle the solver uses its homogeneous cladding. A map that
+    fills the window continues past it instead.
     """
 
     x_edges: np.ndarray
