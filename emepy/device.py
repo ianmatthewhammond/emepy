@@ -19,7 +19,8 @@ class Result:
     uncertainty is the largest change of any such power in the last refinements
     for the vector method. For the fd_modes method it is an estimate of the power
     outside the retained modes, which no refinement has confirmed. converged is
-    therefore only ever true for the vector method.
+    therefore only ever true for the vector method. leads holds the first and
+    last cross-section.
     """
 
     s: np.ndarray
@@ -30,6 +31,7 @@ class Result:
     tolerance: float
     neff: np.ndarray
     history: list = field(default_factory=list)
+    leads: tuple = ()
 
     @property
     def within_tolerance(self):
@@ -106,7 +108,7 @@ class Device:
         """Solve for the scattering matrix between the two leads.
 
         "vector" matches complete full-vector fields and refines itself until
-        the port powers settle. "modes" uses a few finite difference modes. It
+        the port powers settle. "fd_modes" uses a few finite difference modes. It
         is faster on wide sections, and approximates light those modes miss.
         """
         solvers = {"vector": _solve_vector, "fd_modes": _solve_modes}
@@ -115,6 +117,7 @@ class Device:
         if not 0 < tolerance < 1:
             raise ValueError("tolerance is a fraction of the incident power")
         result = solvers[method](self, tolerance, **options)
+        result.leads = (self.sections[0], self.sections[-1])
         if not result.within_tolerance:
             warnings.warn(
                 f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
