@@ -6,7 +6,7 @@ terminate the complex stretched layers. See docs/vector.md.
 """
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from types import SimpleNamespace
 
@@ -41,6 +41,7 @@ class _Basis:
     model: object
     raw_beta: np.ndarray  # eigenvalues before the guided part is made real
     cutoff: float  # light with a lower propagation constant escapes sideways
+    leaky: bool = False  # bends radiate, so their guided modes do decay
 
     @property
     def decay(self):
@@ -72,7 +73,7 @@ def slab_index(edges, epsilon, wavelength, points=1200, reach=2.0):
 
 class _Axis:
     def __init__(self, indices, span, padding, stretch):
-        self.span = span
+        self.span, self.padding, self.stretch = span, padding, stretch
         self.full = span + 2 * padding
         self.k = np.pi * indices / self.full
         self.nonzero = indices > 0
@@ -126,6 +127,8 @@ class Vector:
     A numeric section is a centered strip of the given width. More general
     sections are disjoint Rectangles or tuples thereof, with symmetry=False.
 
+    padding is the thickness of the absorber, or one for x and one for y.
+
     symmetry selects modes whose Ex is even in both axes. A pair such as
     (False, True) applies it to x and y separately.
 
@@ -136,7 +139,7 @@ class Vector:
 
     order: tuple = (10, 9)
     box: tuple = (1.6, 1.4)
-    padding: float = 0.5
+    padding: float | tuple = 0.5
     stretch: float = 1.0
     symmetry: bool | tuple = True
     wavelength: float = 1.55
@@ -174,10 +177,9 @@ class Vector:
             or not np.all(np.isfinite(vals) & (vals > 0))
         ):
             raise ValueError("Expected finite positive real dimensions, tolerance and indices")
-        if (
-            not (0 <= self.padding < np.inf and 0 <= self.stretch < np.inf)
-            or self.stretch
-            and not self.padding
+        pads = np.atleast_1d(self.padding)
+        if len(pads) not in (1, 2) or not (np.all((0 <= pads) & (pads < np.inf)) and 0 <= self.stretch < np.inf) or (
+            self.stretch and not np.all(pads)
         ):
             raise ValueError("Positive stretch requires padding")
 
@@ -186,13 +188,15 @@ class Vector:
         nx, ny = self.order
         ix = 2 * np.arange(nx) if self.symmetry[0] else np.arange(nx + 1)
         iy = 2 * np.arange(ny) + 1 if self.symmetry[1] else np.arange(ny + 1)
-        return tuple(_Axis(i, s, self.padding, self.stretch) for i, s in zip((ix, iy), self.box))
+        return tuple(_Axis(i, s, p, self.stretch) for i, s, p in zip((ix, iy), self.box, np.broadcast_to(self.padding, 2)))
 
     def _rects(self, section):
         if isinstance(section, CrossSection):
             section = section.pixels(self.box, self.clad)
         if isinstance(section, PixelSection):
             maps = (section.epsilon, section.epsilon.T)
+            if self.symmetry[0] and section.curvature:
+                raise ValueError("A bend is not symmetric in x. Set symmetry=False on that axis, or excitation=\"all\"")
             for even, edges, eps in zip(self.symmetry, (section.x_edges, section.y_edges), maps):
                 if even and not (np.allclose(edges, -edges[::-1]) and np.allclose(eps, eps[::-1])):
                     raise ValueError("Map is not symmetric. Set symmetry=False on that axis, or excitation=\"all\"")
@@ -327,6 +331,7 @@ class Vector:
 
     def modes(self, section):
         """Find outgoing modes. Exterior ports are guided modes only."""
+        leaky = bool(getattr(section, "curvature", 0.0))
         p, q = self.operators(section)
         eigvals, e = eig(p @ q)
         beta = np.sqrt(eigvals.astype(complex))
@@ -368,9 +373,31 @@ class Vector:
             h[:, :n] *= sign
         raw = beta.copy()
         if self.lossless:
-            beta[:n] = beta[:n].real
+            if leaky:
+                # The finite basis also decays the modes of the straight guide,
+                # which should not. What the bend adds to that is real loss.
+                false = self._straight(section)[0][:n].imag
+                beta[: len(false)] -= 1j * false
+            else:
+                beta[:n] = beta[:n].real
             beta = beta.real + 1j * np.maximum(beta.imag, 0)
-        return _Basis(beta, e, h, n, self, raw, cutoff)
+        if not leaky and isinstance(section, CrossSection):
+            self._straight_modes[section] = raw[:n], e[:, :n], h[:, :n]
+        return _Basis(beta, e, h, n, self, raw, cutoff, leaky)
+
+    @cached_property
+    def _straight_modes(self):
+        return {}
+
+    def _straight(self, section):
+        """Eigenvalues and fields of the guided modes without the bend."""
+        straight = replace(section, curvature=0.0)
+        if not isinstance(straight, CrossSection):
+            basis = self.modes(straight)
+            return basis.raw_beta[: basis.count], basis.e[:, : basis.count], basis.h[:, : basis.count]
+        if straight not in self._straight_modes:
+            self.modes(straight)
+        return self._straight_modes[straight]
 
     def _escape(self, section):
         """Highest effective index of light that can leave the window, along a slab for example."""
@@ -488,7 +515,7 @@ class Vector:
         dl = self._pullback(sections, lengths, seed, consume)
         return maps, dl
 
-    def _pullback(self, sections, lengths, seed, consume, sol=None):
+    def _pullback(self, sections, lengths, seed, consume, sol=None, decay=None):
         sol = self.solve(sections, lengths) if sol is None else sol
         seed = np.asarray(seed)
         if seed.shape != sol.s.shape or not np.isfinite(seed).all():
@@ -504,12 +531,16 @@ class Vector:
             fb_opp = fb * opp
             if self.lossless:
                 # Only the real part of each guided propagation constant moves.
-                own = np.flatnonzero((np.arange(len(layer.beta)) < layer.count) | (layer.beta != layer.raw_beta))
+                own = np.flatnonzero(((np.arange(len(layer.beta)) < layer.count) & (not layer.leaky)) | ((layer.beta != layer.raw_beta) & (layer.beta.imag == 0)))
                 fb_opp[own, own] = 1j * fb_opp[own, own].imag
             dQ = e @ (ff * same + fb_opp) @ e.T
             dP = h @ (fb_opp - ff * same) @ h.T
             consume(j, dP, dQ)
             g = e.T @ h
+            if layer.leaky and decay is not None:
+                # The decay taken off each guided mode moves with the section too.
+                m = np.arange(layer.count)
+                decay(j, np.real(g[m, m] * l * np.exp(1j * l * layer.beta[m]) * fb[m, m]))
             dh = (g + g.T) * (layer.beta * np.exp(1j * l * layer.beta))
             dl[j] = -0.5 * np.imag(np.sum(dh * fb))
         return dl

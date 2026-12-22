@@ -20,6 +20,13 @@ Devices
 .. autoclass:: emepy.device.Result
    :members:
 
+Bends
+-----
+
+.. autofunction:: emepy.bends.arc
+
+.. autofunction:: emepy.bends.euler
+
 Solver graphs
 -------------
 

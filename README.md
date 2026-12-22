@@ -50,6 +50,7 @@ print(result.power(), result.uncertainty)
 | To | Read |
 | --- | --- |
 | Describe and solve a device | [Devices](docs/devices.md) |
+| Solve bends | [Bends](docs/bends.md) |
 | Solve a gdsfactory component | [Layouts](docs/layout.md) |
 | Build your own solver from blocks | [Graphs](docs/graphs.md) |
 | Optimize a design, or use JAX, SAX or Simphony | [Gradients and circuits](docs/gradients.md) |

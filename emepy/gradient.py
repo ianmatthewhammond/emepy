@@ -1,6 +1,6 @@
 """Exact gradients of a device with respect to any parameters that shape it."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import warnings
 
 import numpy as np
@@ -65,13 +65,15 @@ class Scattering:
         layers = len(frame.device.lengths)
         bars = [None] * layers
 
+        decays = [None] * layers
+
         def keep(j, dp, dq):
             bars[j] = (dp, dq)
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             dl = self.model._pullback(frame.sections(), frame.device.lengths, c.T @ np.asarray(seed) @ c, keep,
-                                      solved.solution)
+                                      solved.solution, decays.__setitem__)
         slopes = np.zeros(len(x))
         for i in range(len(x)):
             ends = []
@@ -87,7 +89,17 @@ class Scattering:
                 if a != b:
                     dp, dq = (u - v for u, v in zip(self._operators(a), self._operators(b)))
                     slopes[i] -= np.imag(np.sum(bars[j][0] * dp) + np.sum(bars[j][1] * dq)) / (4 * self.step)
+                    if decays[j] is not None:
+                        slopes[i] += self._false_decay(frame.sections()[j + 1], a, b, decays[j]) / (2 * self.step)
         return slopes
+
+    def _false_decay(self, section, up, down, weights):
+        """Change of the decay that a bend's modes lose because the basis is finite."""
+        dp, dq = (u - v for u, v in zip(*(self._operators(replace(s, curvature=0.0)) for s in (up, down))))
+        raw, e, h = self.model._straight(section)
+        n = min(len(raw), len(weights))
+        change = np.sum(e[:, :n] * (dq @ e[:, :n]) + h[:, :n] * (dp @ h[:, :n]), axis=0).imag / 2
+        return float(np.sum(weights[:n] * change))
 
     def _operators(self, section):
         # Moving one wall of a symmetric section breaks its symmetry. To first

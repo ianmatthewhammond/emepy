@@ -170,7 +170,8 @@ for _name, _summary, _positive in (
 ):
     register_kind(_name, _summary, _number(_name, positive=_positive), scalar=True)
 _SECTION = '{"blocks": [{"x": [low, high], "y": [low, high], "index": n}, ...], "background": n}'
-register_kind("section", f"Cross-section. As data {_SECTION}, in µm. null is no limit and later blocks cover earlier ones", _instance(CrossSection),
+register_kind("section", f"Cross-section. As data {_SECTION}, in µm. null is no limit and later blocks cover earlier ones. "
+              "Add \"curvature\" (one over the radius, positive toward +x) and \"axis\" (x of the path) for a bend", _instance(CrossSection),
               _from_data(CrossSection))
 register_kind("device", 'Sections along z. As data {"sections": [section, ...], "lengths": [...], "wavelength": 1.55}. '
               "The first and last section are leads and get no length. For leads with several waveguides add "
@@ -213,6 +214,18 @@ def _taper(left, right, length, *, slices=20, height=0.22, core, clad, wavelengt
     return Device(sections, [length / slices] * slices, wavelength)
 
 
+def _arc(section, radius, *, angle=90.0, wavelength=1.55):
+    from .bends import arc
+
+    return arc(section, radius, angle, wavelength=wavelength)
+
+
+def _euler_bend(section, radius, *, angle=90.0, p=1.0, slices=20, wavelength=1.55):
+    from .bends import euler
+
+    return euler(section, radius, angle, p=p, slices=slices, wavelength=wavelength)
+
+
 def _join(first, second):
     if first.sections[-1] != second.sections[0]:
         raise ValueError("The right lead of the first device must equal the left lead of the second")
@@ -231,11 +244,11 @@ def _reverse(device):
 
 # Whole-device solve
 
-def _solve(device, *, method="vector", tolerance=0.005, excitation="all", num_modes=1):
+def _solve(device, *, method="vector", tolerance=0.005, excitation="all", num_modes=1, port_modes=None):
     if method == "vector" and num_modes != 1 or method != "vector" and excitation != "all":
         raise ValueError("excitation belongs to method vector, and num_modes to fd_modes")
     options = dict(excitation=excitation) if method == "vector" else dict(num_modes=num_modes)
-    return device.solve(method, tolerance=tolerance, **options)
+    return device.solve(method, tolerance=tolerance, port_modes=port_modes, **options)
 
 
 def _result_network(result, *, modes_per_side=1):
@@ -406,6 +419,14 @@ for _name, _op in {
     "linear_strip_taper": Operation(("width", "width", "length"), "device", _taper,
                                     "Linear strip taper cut into equal slices.",
                                     {**_MATERIAL, **_WAVELENGTH, "slices": "Number of uniform slices. Increase until powers settle"}),
+    "arc": Operation(("section", "length"), "device", _arc,
+                     "A circular bend of a given radius between straight guides, with its radiation loss.",
+                     {**_WAVELENGTH, "angle": "Degrees. Positive turns toward +x"}),
+    "euler_bend": Operation(("section", "length"), "device", _euler_bend,
+                            "A bend whose curvature rises and falls evenly. The length is its smallest radius.",
+                            {**_WAVELENGTH, "angle": "Degrees. Positive turns toward +x",
+                             "p": "Part of the angle turned while the curvature changes, above 0 and at most 1",
+                             "slices": "Uniform steps in each ramp. Increase until powers settle"}),
     "join": Operation(("device", "device"), "device", _join, "Two devices end to end. Their shared lead must be equal."),
     "reverse_device": Operation(("device",), "device", _reverse, "The same device entered from the other side."),
     "solve": Operation(("device",), "result", _solve,
@@ -413,6 +434,8 @@ for _name, _op in {
                        {"method": "vector refines itself. fd_modes is faster on wide sections, approximate and never converged",
                         "tolerance": "Target change in port powers",
                         "excitation": "all, or te0 for modes that TE0 can couple to. Only for method vector",
+                        "port_modes": "Lowest modes reported for each lead, and judged for convergence. Default all. "
+                                      "Use 1 for bends unless higher modes matter",
                         "num_modes": "Modes per section. Only for method fd_modes"},
                        choices={"method": ("vector", "fd_modes"), "excitation": ("all", "te0")}),
     "component": Operation(("wavelength",), "layout", _component,

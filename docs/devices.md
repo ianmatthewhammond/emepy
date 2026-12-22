@@ -30,7 +30,7 @@ rib = CrossSection(
 )
 ```
 
-Slabs and claddings without limits continue past the solver window, so light can leave along them. Use the higher-index cladding as the background. Materials are lossless and isotropic. Bends are not modeled.
+Slabs and claddings without limits continue past the solver window, so light can leave along them. Use the higher-index cladding as the background. Materials are lossless and isotropic. For curved guides see [Bends](bends.md).
 
 ## Choosing a method
 
@@ -50,6 +50,7 @@ For the vector method, each step to a finer basis or a wider window records in `
 | `beating` | How far power would move between ports if the indices of several guided modes changed once more. Long couplers need a fine basis to pass |
 | `mismatch` | Change in junction loss expected from how far the fields reach outside the core |
 | `gain` | Power created, which a lossless device cannot do |
+| `radiation` | Change in bend loss that the change in effective index implies |
 
 `uncertainty` is the largest of these in the last steps. That is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false.
 

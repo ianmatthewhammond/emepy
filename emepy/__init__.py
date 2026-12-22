@@ -8,6 +8,7 @@ __author__ = "Ian Hammond"
 __credits__ = "BYU CamachoLab"
 
 _PUBLIC = {
+    "bends": "arc euler",
     "device": "Device Port Result",
     "graph": "Graph Operation Ref catalog",
     "sections": "Block CrossSection PixelSection",

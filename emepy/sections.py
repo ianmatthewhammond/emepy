@@ -4,7 +4,7 @@ x is transverse in the plane of the chip, y is vertical and z is the
 propagation direction.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -36,10 +36,17 @@ class Block:
 
 @dataclass(frozen=True)
 class CrossSection:
-    """Blocks over a uniform background. Later blocks cover earlier ones."""
+    """Blocks over a uniform background. Later blocks cover earlier ones.
+
+    curvature is one over the bend radius, positive when the guide turns toward
+    +x and zero when it is straight. The radius and the length of a bent section
+    are those of the line x = axis, usually the middle of the core.
+    """
 
     blocks: tuple
     background: float
+    curvature: float = 0.0
+    axis: float = 0.0
 
     def __post_init__(self):
         blocks = tuple(b if isinstance(b, Block) else Block(**b) for b in self.blocks)
@@ -47,6 +54,11 @@ class CrossSection:
         if not np.isrealobj(self.background) or not 0 < self.background < np.inf:
             raise ValueError("Background index must be positive and real")
         object.__setattr__(self, "background", float(self.background))
+        if not all(np.isrealobj(v) and np.isfinite(v) for v in (self.curvature, self.axis)):
+            raise ValueError("Curvature and axis must be finite and real")
+        object.__setattr__(self, "curvature", float(self.curvature) + 0.0)
+        # The axis has no meaning for a straight section.
+        object.__setattr__(self, "axis", float(self.axis) + 0.0 if self.curvature else 0.0)
 
     @classmethod
     def strip(cls, width, height=0.22, *, core, clad, x=0.0, y=0.0):
@@ -57,14 +69,22 @@ class CrossSection:
     def data(self):
         """Plain values for JSON. ``CrossSection(**data)`` restores the section."""
         blocks = [dict(x=list(b.x), y=list(b.y), index=b.index) for b in self.blocks]
-        return dict(blocks=blocks, background=self.background)
+        bend = dict(curvature=self.curvature, axis=self.axis) if self.curvature else {}
+        return dict(blocks=blocks, background=self.background, **bend)
+
+    def bent(self, curvature, axis=None):
+        """The same section on a curve. The axis is the middle of the core unless given."""
+        if axis is None:
+            spans = [v for b in self.blocks if b.index > self.background for v in b.x if v is not None]
+            axis = (min(spans) + max(spans)) / 2 if spans else 0.0
+        return replace(self, curvature=curvature, axis=axis)
 
     def shifted(self, dx=0.0, dy=0.0):
         def move(span, d):
             return tuple(None if v is None else v + d for v in span)
 
         blocks = tuple(Block(move(b.x, dx), move(b.y, dy), b.index) for b in self.blocks)
-        return CrossSection(blocks, self.background)
+        return replace(self, blocks=blocks, axis=self.axis + dx)
 
     def centered(self):
         """The same section with the middle of its core at the origin."""
@@ -76,7 +96,7 @@ class CrossSection:
         # Shifting rounds. Leave no trace of where the section was drawn.
         blocks = (Block(*(tuple(None if v is None else round(v, 9) + 0.0 for v in span) for span in (b.x, b.y)),
                         b.index) for b in moved.blocks)
-        return CrossSection(tuple(blocks), self.background)
+        return replace(moved, blocks=tuple(blocks), axis=round(moved.axis, 9))
 
     def pixels(self, box, background=None):
         """Exact map of this section inside a centered window (width, height)."""
@@ -90,7 +110,7 @@ class CrossSection:
             keep = np.r_[True, np.diff(axis) > 1e-9]
             edges.append(axis[keep])
         centers = [(e[1:] + e[:-1]) / 2 for e in edges]
-        return PixelSection(*edges, self._sample(*centers) ** 2)
+        return PixelSection(*edges, self._sample(*centers) ** 2, self.curvature, self.axis)
 
     def _sample(self, x, y):
         n = np.full((len(x), len(y)), self.background)
@@ -126,11 +146,14 @@ class PixelSection:
     Pass the physical edges, including both outer edges, in micrometers.
     Outside that rectangle the solver uses its homogeneous cladding. A map that
     fills the window continues past it instead.
+    curvature and axis are those of CrossSection.
     """
 
     x_edges: np.ndarray
     y_edges: np.ndarray
     epsilon: np.ndarray
+    curvature: float = 0.0
+    axis: float = 0.0
 
     def __post_init__(self):
         for name in ("x_edges", "y_edges", "epsilon"):
