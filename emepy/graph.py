@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from inspect import Parameter, signature
 import json
+import warnings
 from typing import Callable
 
 import numpy as np
@@ -20,7 +21,8 @@ class Operation:
     """One block. fn takes the inputs in order and its options as keywords.
 
     An input of "modes|guided" accepts either kind. help maps an option to one
-    line about its meaning. Defaults are read from fn.
+    line about its meaning, option_kinds to the kind of value it holds, and
+    choices to its allowed values. Defaults and input names are read from fn.
     """
 
     inputs: tuple[str, ...]
@@ -28,10 +30,13 @@ class Operation:
     fn: Callable
     summary: str = ""
     help: dict = field(default_factory=dict)
+    option_kinds: dict = field(default_factory=dict)
+    choices: dict = field(default_factory=dict)
 
     def describe(self):
         options = {}
-        for name, p in list(signature(self.fn).parameters.items())[len(self.inputs):]:
+        parameters = list(signature(self.fn).parameters.items())
+        for name, p in parameters[len(self.inputs):]:
             if p.kind in (Parameter.VAR_KEYWORD, Parameter.VAR_POSITIONAL):
                 continue
             entry = {"help": self.help.get(name, "")}
@@ -39,8 +44,15 @@ class Operation:
                 entry["required"] = True
             else:
                 entry["default"] = list(p.default) if isinstance(p.default, tuple) else p.default
+            if name in self.option_kinds:
+                entry["kind"] = self.option_kinds[name]
+            if name in self.choices:
+                entry["choices"] = list(self.choices[name])
             options[name] = entry
-        return dict(inputs=list(self.inputs), output=self.output, summary=self.summary, options=options)
+        named = [name for name, p in parameters[:len(self.inputs)] if p.kind is not Parameter.VAR_POSITIONAL]
+        names = named if len(named) == len(self.inputs) else list(self.inputs)
+        return dict(inputs=list(self.inputs), input_names=names, output=self.output, summary=self.summary,
+                    options=options)
 
 
 @dataclass(frozen=True)
@@ -65,32 +77,37 @@ class Node:
 
 _REGISTRY = {}
 _KINDS = {}
+_RENAMED = {}
+SCHEMA = 1
+# Version n maps to a function that turns a version n recipe into version n + 1.
+_MIGRATIONS = {}
 
 # These take a whole graph as an option, so the graph itself evaluates them.
+# "..." stands for the inputs of that graph, and "state" for any one kind.
 _NESTED = {
     "loop": dict(
-        inputs=["state", "..."], output="state",
+        inputs=["state", "..."], input_names=["state", "..."], output="state",
         summary="Apply a graph repeatedly. Its first input is the state, and its output replaces it.",
         options=dict(body={"help": "Graph for one step", "required": True},
                      count={"help": "Number of steps, 0 or more", "required": True}),
     ),
     "sweep": dict(
-        inputs=["..."], output="series",
+        inputs=["..."], input_names=["..."], output="series",
         summary=("Evaluate a graph at several values of one of its inputs. The other inputs come from "
                  "this node, in order. Parts that do not depend on the swept input run once."),
         options=dict(body={"help": "Graph to evaluate", "required": True},
                      over={"help": "Name of the swept input", "required": True},
                      values={"help": "List of values", "required": True}),
     ),
-    "gradient": dict(
-        inputs=["..."], output="series",
+    "finite_difference_gradient": dict(
+        inputs=["..."], input_names=["..."], output="derivatives",
         summary="Centered differences of a graph's scalar output. The inputs are the graph's inputs, in order.",
         options=dict(body={"help": "Graph with one scalar output", "required": True},
                      wrt={"help": "Names of the inputs to vary", "required": True},
                      step={"help": "Change in each input, in its own unit", "default": 1e-4}),
     ),
     "power_gradient": dict(
-        inputs=["..."], output="report",
+        inputs=["..."], input_names=["..."], output="derivatives",
         summary=("Power through a device and its exact gradient, from one full-vector solve. The body returns a "
                  "device. The varied inputs must not change its leads."),
         options=dict(body={"help": "Graph with one device output", "required": True},
@@ -107,7 +124,33 @@ def register(name, operation, *, replace=False):
     name = _name(name)
     if name in _NESTED or (name in _REGISTRY and not replace):
         raise ValueError(f"A block named {name} already exists")
+    if _RENAMED.get(name, (name,))[0] != name:
+        raise ValueError(f"{name} is the old name of {_RENAMED[name][0]}. Saved recipes still use it, so pick another")
     _REGISTRY[name] = operation
+
+
+def rename(old, new, options=None):
+    """Keep saved recipes working after a block or its options change names.
+
+    options maps old option names to new ones. Use old == new to rename options
+    only. A recipe that uses the old names still loads, with a warning.
+    """
+    if old != new and old in _REGISTRY:
+        raise ValueError(f"{old} is still a block")
+    _RENAMED[_name(old)] = (_name(new), dict(options or {}))
+
+
+def _current(op, attrs):
+    seen = set()
+    while op in _RENAMED and op not in seen:
+        seen.add(op)
+        new, options = _RENAMED[op]
+        moved = {options.get(k, k): v for k, v in attrs.items()}
+        if new != op or moved.keys() != attrs.keys():
+            warnings.warn(f"Block {op} in this recipe now reads {new}{tuple(sorted(moved))}", DeprecationWarning,
+                          stacklevel=4)
+        op, attrs = new, moved
+    return op, attrs
 
 
 def register_kind(name, summary, check=None, coerce=None, scalar=False):
@@ -122,13 +165,17 @@ def _registry(ops=None):
 
 
 def catalog(*, accepts=None, produces=None, ops=None):
-    """Describe the available blocks as plain data, optionally by input or output kind."""
+    """Describe the available blocks as plain data, optionally by input or output kind.
+
+    accepts also finds blocks that take the kind as an option, through Ref.
+    """
     entries = {name: op.describe() for name, op in _registry(ops).items()}
     entries.update(deepcopy(_NESTED))
     return {
         name: entry
         for name, entry in sorted(entries.items())
-        if (accepts is None or any(_accepts(k, accepts) for k in entry["inputs"]))
+        if (accepts is None or any(_accepts(k, accepts) for k in entry["inputs"])
+            or any(o.get("kind") == accepts for o in entry["options"].values()))
         and (produces is None or entry["output"] == produces)
     }
 
@@ -237,6 +284,7 @@ class Graph:
                 for key, value in attrs.items():
                     if isinstance(value, Graph):
                         raise TypeError(f"{node.name} does not take a graph as {key}")
+                self._check_options(node, op, attrs, kinds)
                 try:
                     signature(op.fn).bind(*node.refs, **attrs)
                 except TypeError as error:
@@ -245,6 +293,28 @@ class Graph:
             kinds[node.name] = _name(op.output)
             plan.append((node, op, attrs))
         return plan, kinds
+
+    @staticmethod
+    def _check_options(node, op, attrs, kinds):
+        for key, value in attrs.items():
+            kind, allowed = op.option_kinds.get(key), op.choices.get(key)
+            if isinstance(value, Ref):
+                if kind is not None and kinds[value.name] != kind:
+                    raise TypeError(f"{node.name} needs a value of kind {kind} for {key}, got {kinds[value.name]}")
+            elif allowed is not None and value not in allowed:
+                raise ValueError(f"{node.name}: {key} is one of {list(allowed)}, got {value!r}")
+            elif kind is not None and isinstance(value, str):
+                raise TypeError(f'{node.name}: {key} is text. To read it from the graph use {{"$ref": "{value}"}}')
+
+    def pinned(self, ops=None):
+        """The same recipe with every default written out, so later changes to defaults cannot alter it."""
+        registry, result = _registry(ops), Graph(self.inputs)
+        for node in self.nodes:
+            attrs = {k: v.pinned(ops) if isinstance(v, Graph) else v for k, v in node.attrs.items()}
+            described = _NESTED.get(node.op) or registry[node.op].describe()
+            defaults = {k: o["default"] for k, o in described["options"].items() if o.get("default") is not None}
+            result.add(node.name, node.op, *node.refs, **{**defaults, **attrs})
+        return result.output(*self.outputs)
 
     def compile(self, ops=None):
         """Bind blocks and check all connections, then return a function of the inputs."""
@@ -271,7 +341,7 @@ class Graph:
             dict(name=n.name, op=n.op, refs=list(n.refs), attrs={k: _pack(v) for k, v in n.attrs.items()})
             for n in self.nodes
         ]
-        return dict(schema=1, inputs=list(self.inputs.items()), nodes=nodes, outputs=list(self.outputs))
+        return dict(schema=SCHEMA, inputs=list(self.inputs.items()), nodes=nodes, outputs=list(self.outputs))
 
     def to_json(self):
         """The recipe only. Block code and input values are not included."""
@@ -279,7 +349,13 @@ class Graph:
 
     @classmethod
     def _load(cls, d):
-        if not isinstance(d, dict) or set(d) != {"schema", "inputs", "nodes", "outputs"} or d["schema"] != 1:
+        version = d.get("schema") if isinstance(d, dict) else None
+        if type(version) is int and version > SCHEMA:
+            raise ValueError(f"Recipe schema {version} needs a newer EMEPy. This one reads up to {SCHEMA}")
+        while version in _MIGRATIONS and version < SCHEMA:
+            d = _MIGRATIONS[version](d)
+            version = d["schema"]
+        if version != SCHEMA or set(d) != {"schema", "inputs", "nodes", "outputs"}:
             raise ValueError("Unknown graph schema")
         if (
             any(not isinstance(d[k], list) for k in ("inputs", "nodes", "outputs"))
@@ -295,7 +371,8 @@ class Graph:
                 raise ValueError("Invalid node record")
             if not isinstance(row["refs"], list) or not isinstance(row["attrs"], dict):
                 raise ValueError("Expected a list of incoming edges and named attributes")
-            graph.add(row["name"], row["op"], *row["refs"], **{k: _unpack(v) for k, v in row["attrs"].items()})
+            op, attrs = _current(row["op"], row["attrs"])
+            graph.add(row["name"], op, *row["refs"], **{k: _unpack(v) for k, v in attrs.items()})
         return graph.output(*d["outputs"])
 
     @classmethod
@@ -417,9 +494,9 @@ def _nested(node, given, ops):
             x = center[name]
             low, high = program.run_many({k: v for k, v in center.items() if k != name}, name, [x - step, x + step])
             slopes[name] = float((high[key] - low[key]) / (2 * step))
-        return {key: program.run(center)[key], **slopes}
+        return dict(value=program.run(center)[key], slopes=slopes)
 
-    return Operation(given, "series", gradient)
+    return Operation(given, "derivatives", gradient)
 
 
 def _power_gradient(node, given, program, names):
@@ -443,9 +520,9 @@ def _power_gradient(node, given, program, names):
             return program.run({**center, **dict(zip(wrt, map(float, x)))})[key]
 
         found = power_gradient(build, [center[k] for k in wrt], density=settings.get("density", 6.5), **ports)
-        return {"power": found.power, **dict(zip(wrt, found.slopes.tolist()))}
+        return dict(value=found.power, slopes=dict(zip(wrt, found.slopes.tolist())))
 
-    return Operation(given, "report", evaluate)
+    return Operation(given, "derivatives", evaluate)
 
 
 def _match_inputs(node, given, inputs, names):
@@ -457,7 +534,7 @@ def _match_inputs(node, given, inputs, names):
 def fold_periods(graph):
     """Replace repeated joins of the same cell with one repeat block.
 
-    50 equal cells need 49 star blocks in a row, or one repeat that doubles.
+    50 equal cells need 49 cascade blocks in a row, or one repeat that doubles.
     Named outputs and every other block are kept. The order of solves changes,
     so compare results once on the intended designs.
     """
@@ -466,7 +543,7 @@ def fold_periods(graph):
     removable = set()
     for node in graph.nodes:
         name = node.name
-        if node.op == "star" and not node.attrs and len(node.refs) == 2:
+        if node.op == "cascade" and not node.attrs and len(node.refs) == 2:
             (a, i), (b, j) = [powers[r] for r in node.refs]
             if a == b:
                 node = Node(name, "repeat", (a,), {"count": i + j})

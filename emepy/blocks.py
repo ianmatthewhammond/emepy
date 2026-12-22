@@ -6,7 +6,7 @@ import numpy as np
 
 from . import network, spectral
 from .device import Device, Result
-from .graph import Operation, register, register_kind
+from .graph import Operation, register, register_kind, rename
 from .sections import CrossSection
 
 
@@ -14,8 +14,8 @@ from .sections import CrossSection
 class Network:
     """A scattering matrix with every internal channel and its two port bases.
 
-    Use mode objects for physical bases, and integer counts for a circuit whose
-    port order and normalization are known to match.
+    Use mode objects for physical bases and Channels for solved devices. Integer
+    counts are for a circuit whose ports are known to match.
     """
 
     s: np.ndarray
@@ -24,12 +24,20 @@ class Network:
 
 
 @dataclass(frozen=True)
+class Channels:
+    """The lowest modes of a lead, which only connect to an equal lead."""
+
+    count: int
+    section: CrossSection
+    wavelength: float
+
+
+@dataclass(frozen=True)
 class Ports:
-    """A scattering matrix between external ports, left ones first."""
+    """A scattering matrix between named ports, such as left@0. s[out, in] follows names."""
 
     s: np.ndarray
-    left: int
-    right: int
+    names: tuple
 
 
 @dataclass(frozen=True)
@@ -52,8 +60,10 @@ def _size(side):
         if side <= 0:
             raise ValueError("Need positive circuit port counts")
         return int(side)
+    if isinstance(side, Channels):
+        return side.count
     if not hasattr(side, "beta"):
-        raise TypeError("Expected a modal basis or integer channel count")
+        raise TypeError("Expected a modal basis, Channels or an integer channel count")
     return len(side.beta)
 
 
@@ -64,6 +74,14 @@ def _count(side):
 def _match(a, b):
     if a is b:
         return
+    if isinstance(a, Channels) and isinstance(b, Channels):
+        if a.wavelength != b.wavelength:
+            raise ValueError(f"Cannot connect devices solved at {a.wavelength} and {b.wavelength} µm")
+        if a != b:
+            raise ValueError("The leads that meet must have equal cross-sections and numbers of modes")
+        return
+    if isinstance(a, Channels) != isinstance(b, Channels):
+        raise ValueError("A solved device only connects to another solved device")
     if not hasattr(a, "beta") and not hasattr(b, "beta") and _size(a) == _size(b):
         return
     raise ValueError("Incompatible port bases. Share a modes node or insert an interface")
@@ -112,6 +130,13 @@ def _check_matrix(cls):
     return check
 
 
+def _check_ports(value):
+    _instance(Ports)(value)
+    n = len(value.names)
+    if len(set(value.names)) != n or np.shape(value.s) != (n, n) or not np.isfinite(value.s).all():
+        raise ValueError("Matrix shape or entries incompatible with the port names")
+
+
 def _from_data(cls):
     return lambda value: cls(**value) if isinstance(value, dict) else value
 
@@ -120,7 +145,7 @@ for _name, _summary, _positive in (
     ("width", "Full width in µm", True),
     ("length", "Length along z in µm", False),
     ("wavelength", "Vacuum wavelength in µm", True),
-    ("index", "Refractive index", True),
+    ("index", "Refractive index, real and positive", True),
     ("power", "Fraction of the incident power", False),
 ):
     register_kind(_name, _summary, _number(_name, positive=_positive), scalar=True)
@@ -130,9 +155,10 @@ register_kind("device", "Sections with lengths, or the plain data from Device.da
               _from_data(Device))
 register_kind("result", "Solved device with its uncertainty", _instance(Result))
 register_kind("modes", "Complete set of modes of one section, including decaying ones", _check_modes)
-register_kind("guided", "A few finite difference modes of one section", _instance(Guided))
+register_kind("guided", "An incomplete set of modes of one section, which cannot be matched exactly", _instance(Guided))
 register_kind("network", "Scattering matrix with all internal channels", _check_matrix(Network))
-register_kind("ports", "Scattering matrix between external ports", _check_matrix(Ports))
+register_kind("ports", "Scattering matrix between named ports, such as left@0", _check_ports)
+register_kind("derivatives", "A value and the slope for each varied input, as value and slopes")
 register_kind("report", "Plain dictionary of checks")
 register_kind("series", "Plain dictionary of lists, one entry per point")
 
@@ -172,30 +198,30 @@ def _join(first, second):
     return Device(first.sections[:-1] + second.sections[1:], first.lengths + second.lengths, first.wavelength)
 
 
-def _mirror(device):
+def _reverse(device):
     return replace(device, sections=device.sections[::-1], lengths=device.lengths[::-1])
 
 
 # Whole-device solve
 
 def _solve(device, *, method="vector", tolerance=0.005, excitation="all", num_modes=1):
+    if method == "vector" and num_modes != 1 or method != "vector" and excitation != "all":
+        raise ValueError("excitation belongs to method vector, and num_modes to fd_modes")
     options = dict(excitation=excitation) if method == "vector" else dict(num_modes=num_modes)
     return device.solve(method, tolerance=tolerance, **options)
 
 
-def _result_network(result, *, channels=1):
-    left = sum(p.startswith("left") for p in result.ports)
-    right = len(result.ports) - left
-    if type(channels) is not int or not 1 <= channels <= min(left, right):
-        raise ValueError(f"channels must be between 1 and {min(left, right)}")
-    keep = np.r_[:channels, left + np.arange(channels)]
-    return Network(result.s[np.ix_(keep, keep)], channels, channels)
-
-
-def _result_power(result, *, source="left@0", out="right@0"):
-    if source not in result.ports or out not in result.ports:
-        raise ValueError(f"Ports are {result.ports}")
-    return result.power(out, source)
+def _result_network(result, *, modes_per_side=1):
+    left = sum(p.startswith("left@") for p in result.ports)
+    right = sum(p.startswith("right@") for p in result.ports)
+    if left + right != len(result.ports) or not left or len(result.leads) != 2:
+        raise ValueError("Only devices with ports named left@0, right@0 and so on can become a circuit element")
+    count = modes_per_side
+    if type(count) is not int or not 1 <= count <= min(left, right):
+        raise ValueError(f"modes_per_side must be between 1 and {min(left, right)}")
+    keep = np.r_[:count, left + np.arange(count)]
+    sides = [Channels(count, lead.centered(), result.wavelength) for lead in result.leads]
+    return Network(result.s[np.ix_(keep, keep)], *sides)
 
 
 # Layouts. gdsfactory is imported only when a component is requested.
@@ -206,14 +232,14 @@ def _check_layout(value):
     _instance(Layout)(value)
 
 
-def _component(wavelength, *, component, settings=None, indices=None, modes=1):
+def _component(wavelength, *, component, settings=None, indices=None, port_modes=1):
     import gdsfactory as gf
     from .layout import from_component
 
     if component not in gf.get_active_pdk().cells:
         raise ValueError(f"The active PDK has no component named {component!r}")
     drawn = gf.get_component(component, settings=settings or {})
-    return from_component(drawn, wavelength=wavelength, indices=indices, modes=modes)
+    return from_component(drawn, wavelength=wavelength, indices=indices, port_modes=port_modes)
 
 
 def _slice(layout, *, slice_length=0.5):
@@ -221,6 +247,8 @@ def _slice(layout, *, slice_length=0.5):
 
 
 def _solve_layout(layout, *, method="vector", tolerance=0.01, slice_length=0.5, num_modes=1):
+    if method == "vector" and num_modes != 1:
+        raise ValueError("num_modes belongs to method fd_modes")
     options = {} if method == "vector" else dict(num_modes=num_modes)
     return layout.solve(method, tolerance=tolerance, slice_length=slice_length, **options)
 
@@ -272,12 +300,12 @@ def _interface(l, r):
     return Network(spectral.interface(l, r), l, r)
 
 
-def _guided_interface(l, r, *, method="dual"):
+def _guided_interface(l, r, *, closure="dual"):
     from .scattering import junction
 
     if l.layer.wavelength != r.layer.wavelength:
         raise ValueError("Both sides need the same wavelength")
-    return Network(junction(l.layer.modes, r.layer.modes, method=method), l, r)
+    return Network(junction(l.layer.modes, r.layer.modes, method=closure), l, r)
 
 
 def _propagate(m, length):
@@ -285,7 +313,7 @@ def _propagate(m, length):
     return Network(network.through(len(phase)) * np.tile(phase, 2), m, m)
 
 
-def _star(a, b):
+def _cascade(a, b):
     _match(a.right, b.left)
     return Network(network.star(a.s, b.s, _size(a.right)), a.left, b.right)
 
@@ -295,10 +323,10 @@ def _repeat(cell, *, count):
     out = None
     while count:
         if count & 1:
-            out = cell if out is None else _star(out, cell)
+            out = cell if out is None else _cascade(out, cell)
         count >>= 1
         if count:
-            cell = _star(cell, cell)
+            cell = _cascade(cell, cell)
     return out
 
 
@@ -309,15 +337,16 @@ def _ports(net):
     if min(n, m) < 1:
         raise ValueError("No open channel in a lead")
     idx = np.r_[:n, _size(net.left) + np.arange(m)]
-    return Ports(net.s[np.ix_(idx, idx)], n, m)
+    names = [f"left@{i}" for i in range(n)] + [f"right@{i}" for i in range(m)]
+    return Ports(net.s[np.ix_(idx, idx)], tuple(names))
 
 
-def _power(ports, *, source=0, target=None):
-    if target is None:
-        target = ports.left
-    if any(type(k) is not int or not 0 <= k < len(ports.s) for k in (source, target)):
-        raise ValueError("Unknown external port")
-    return float(abs(ports.s[target, source]) ** 2)
+def _power(solved, *, source="left@0", out="right@0"):
+    names = solved.ports if isinstance(solved, Result) else solved.names
+    for port in (source, out):
+        if port not in names:
+            raise ValueError(f"No port {port!r}. Ports are {list(names)}")
+    return float(abs(solved.s[names.index(out), names.index(source)]) ** 2)
 
 
 def _audit(ports):
@@ -334,43 +363,45 @@ def _uncertainty(result):
     return dict(uncertainty=result.uncertainty, tolerance=result.tolerance, converged=result.converged)
 
 
+_OPTION_KINDS = {"wavelength": "wavelength", "core": "index", "clad": "index", "height": "length"}
 _WAVELENGTH = {"wavelength": "Vacuum wavelength in µm. Use the same value on every block of a device"}
 _MATERIAL = {"height": "Core height in µm", "core": "Core index", "clad": "Cladding index"}
 
 for _name, _op in {
     "material": Operation(("wavelength",), "index", _material, "Refractive index of a built-in material.",
-                          {"name": "si or sio2"}),
+                          {"name": "Material"}, choices={"name": ("si", "sio2")}),
     "strip": Operation(("width",), "section", _strip, "Rectangular core in a uniform cladding.",
                        {**_MATERIAL, "x": "Center in µm", "y": "Center in µm"}),
     "segment": Operation(("section", "length"), "device", _segment, "One uniform section between matching leads.",
                          _WAVELENGTH),
-    "taper": Operation(("width", "width", "length"), "device", _taper, "Linear strip taper cut into equal slices.",
-                       {**_MATERIAL, **_WAVELENGTH, "slices": "Number of uniform slices. Increase until powers settle"}),
+    "linear_strip_taper": Operation(("width", "width", "length"), "device", _taper,
+                                    "Linear strip taper cut into equal slices.",
+                                    {**_MATERIAL, **_WAVELENGTH, "slices": "Number of uniform slices. Increase until powers settle"}),
     "join": Operation(("device", "device"), "device", _join, "Two devices end to end. Their shared lead must be equal."),
-    "mirror": Operation(("device",), "device", _mirror, "The same device entered from the other side."),
+    "reverse_device": Operation(("device",), "device", _reverse, "The same device entered from the other side."),
     "solve": Operation(("device",), "result", _solve,
                        "Solve a whole device and estimate the uncertainty. The simplest and safest choice.",
-                       {"method": "vector refines itself. modes is faster on wide sections and approximate",
+                       {"method": "vector refines itself. fd_modes is faster on wide sections, approximate and never converged",
                         "tolerance": "Target change in port powers",
-                        "excitation": "all, or te0 for modes that TE0 can couple to. vector only",
-                        "num_modes": "Modes per section. modes only"}),
+                        "excitation": "all, or te0 for modes that TE0 can couple to. Only for method vector",
+                        "num_modes": "Modes per section. Only for method fd_modes"},
+                       choices={"method": ("vector", "fd_modes"), "excitation": ("all", "te0")}),
     "component": Operation(("wavelength",), "layout", _component,
                            "Read a component of the active gdsfactory PDK. Its ports must face west or east.",
                            {"component": "Name in the PDK, such as mmi1x2", "settings": "Component parameters",
                             "indices": "Index of each material name. Default from the PDK",
-                            "modes": "Modes reported for each port"}),
-    "slice": Operation(("layout",), "device", _slice, "Cut a layout into uniform sections.",
-                       {"slice_length": "Longest slice in µm"}),
+                            "port_modes": "Modes reported for each port"}),
+    "slice_layout": Operation(("layout",), "device", _slice, "Cut a layout into uniform sections.",
+                              {"slice_length": "Longest slice in µm"}),
     "solve_layout": Operation(("layout",), "result", _solve_layout,
                               "Solve a layout, refining both the solver and the slices.",
-                              {"method": "vector refines itself. modes is faster and approximate",
+                              {"method": "vector refines itself. fd_modes is faster, approximate and never converged",
                                "tolerance": "Target change in port powers", "slice_length": "First slice length in µm",
-                               "num_modes": "Modes per section. modes only"}),
-    "result_power": Operation(("result",), "power", _result_power, "Power between two ports of a solved device.",
-                              {"source": "Incident port", "out": "Outgoing port"}),
+                               "num_modes": "Modes per section. Only for method fd_modes"},
+                              choices={"method": ("vector", "fd_modes")}),
     "result_network": Operation(("result",), "network", _result_network,
                                 "Keep the lowest modes of a solved device as a circuit element.",
-                                {"channels": "Modes kept on each side"}),
+                                {"modes_per_side": "Modes kept on each side"}),
     "uncertainty": Operation(("result",), "report", _uncertainty, "Whether a solved device met its tolerance."),
     "strip_modes": Operation(("width",), "modes", _strip_modes,
                              "Complete modes of a centered strip in a closed box. Fast. Converge order and box.",
@@ -387,15 +418,24 @@ for _name, _op in {
                            "Exact field matching between two complete mode sets with the same settings."),
     "guided_interface": Operation(("guided", "guided"), "network", _guided_interface,
                                   "Approximate matching of a few modes.",
-                                  {"method": "dual keeps unresolved light, admittance absorbs it. Compare both"}),
+                                  {"closure": "dual returns unresolved light, admittance absorbs it"},
+                                  choices={"closure": ("dual", "admittance", "balanced")}),
     "propagate": Operation(("modes|guided", "length"), "network", _propagate, "Uniform section of a given length."),
-    "star": Operation(("network", "network"), "network", _star,
-                      "Connect two networks, including reflections between them."),
+    "cascade": Operation(("network", "network"), "network", _cascade,
+                         "Connect two networks, including reflections between them."),
     "repeat": Operation(("network",), "network", _repeat, "Many equal cells in a row, by doubling.",
                         {"count": "Number of cells"}),
     "ports": Operation(("network",), "ports", _ports, "Keep only channels that leave the device."),
-    "power": Operation(("ports",), "power", _power, "Power between two ports, numbered left first.",
-                       {"source": "Incident port number", "target": "Outgoing port number. Default first right port"}),
+    "power": Operation(("result|ports",), "power", _power, "Power fraction from one port to another.",
+                       {"source": "Incident port, side and mode number", "out": "Outgoing port"}),
     "audit": Operation(("ports",), "report", _audit, "Gain, reciprocity and missing power of a solved network."),
 }.items():
-    register(_name, _op)
+    # The same option names hold the same kind of value in every block.
+    described = _op.describe()["options"]
+    register(_name, replace(_op, option_kinds={k: v for k, v in _OPTION_KINDS.items() if k in described}))
+
+rename("star", "cascade")
+rename("mirror", "reverse_device")
+rename("taper", "linear_strip_taper")
+rename("result_network", "result_network", {"channels": "modes_per_side"})
+rename("guided_interface", "guided_interface", {"method": "closure"})

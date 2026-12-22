@@ -35,6 +35,6 @@ Results use the modes of each port's own waveguide, numbered from the fundamenta
 
 ## Speed
 
-Vertical sidewalls with the same material above and below allow a symmetric basis, which is several times faster. For a quick estimate use `layout.solve("modes", num_modes=4)`. Wide components need more modes there, and `uncertainty` shows how much the missing ones matter.
+Vertical sidewalls with the same material above and below allow a symmetric basis, which is several times faster. For a quick estimate use `layout.solve("fd_modes", num_modes=4)`. Wide components need more modes there. `uncertainty` estimates how much the missing ones matter, but this method never reports convergence, so check it against the default before relying on it.
 
 Powers settle sooner than phases. `neff_change` in `result.history` shows how much the effective indices still move between refinements.

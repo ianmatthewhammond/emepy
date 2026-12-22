@@ -21,7 +21,7 @@ The slopes come from one full-vector solve, however many parameters there are. T
 
 Resolution is fixed during an optimization, at `density` harmonics per micrometer. Pick a value at which `device.solve()` has converged, and check the final design with `device.solve()` again.
 
-`emepy.gradient.Scattering` differentiates any function of the complex S-matrix through `pullback`. In a solver graph, use the `power_gradient` block.
+`emepy.gradient.Scattering` differentiates any function of the complex S-matrix through `pullback`. In a solver graph, use the `power_gradient` block. It returns `{"value": ..., "slopes": {...}}`, like `finite_difference_gradient`.
 
 ## JAX
 

@@ -80,8 +80,8 @@ def test_fixed_leads_are_required():
 
 def test_gradient_block():
     body = Graph({"w": "width", "L": "length"})
-    body.output(body.add("d", "taper", "w", "w", "L", slices=1, core=3.48, clad=1.44))
+    body.output(body.add("d", "linear_strip_taper", "w", "w", "L", slices=1, core=3.48, clad=1.44))
     g = Graph({"w": "width", "L": "length"})
     g.output(g.add("g", "power_gradient", "w", "L", body=body, wrt=["L"], density=4))
     out = Graph.from_json(g.to_json()).run(w=.5, L=1.)["g"]
-    assert out["power"] == pytest.approx(1, abs=1e-3) and out["L"] == pytest.approx(0, abs=1e-6)
+    assert out["value"] == pytest.approx(1, abs=1e-3) and out["slopes"]["L"] == pytest.approx(0, abs=1e-6)

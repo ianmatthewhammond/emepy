@@ -1,7 +1,7 @@
 """Power and tangential mode matching on a common transverse mesh.
 
-Two closures bound the effect of light outside the retained modes. "dual"
-keeps all of it in the retained modes. "admittance" terminates the unresolved
+Two closures treat light outside the retained modes. "dual"
+returns most of it to the retained modes. "admittance" terminates the unresolved
 electric subspace of each half-space in a positive scalar admittance, which
 absorbs it. Neither describes the radiation continuum. See docs/numerics.md.
 """
@@ -178,7 +178,7 @@ def _project(self_term, forward, reverse, rcond):
 def junction(left_modes, right_modes, *, method="dual", diagnostics=False, admittance=None, projection_rcond=1e-10):
     """Solve a lossless junction, returning raw S, optionally with matching diagnostics.
 
-    'dual' averages two conservative projections. 'balanced' is an outgoing-wave
+    'dual' averages two power-conserving projections. The average can lose power. 'balanced' is an outgoing-wave
     comparison without a passivity guarantee or singular-value edits.
     'projection' is a comparison method and can produce large artificial gain.
     'least_squares' fits both continuity equations on all sampled grid points.
