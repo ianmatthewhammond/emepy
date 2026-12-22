@@ -7,6 +7,7 @@ import numpy as np
 from emepy.fields import amplitudes, coefficients, fill
 from emepy.network import repeat
 from emepy.basis import ModeCache, key
+from emepy.missing import groups, missing_light
 from emepy.scattering import unmatched, flux_gram, flux_gain, propagation_gram, reference_admittance
 from scipy.linalg import block_diag
 from emepy.models import Layer, Model, ModelTools, InterfaceMultiMode, InterfaceSingleMode
@@ -31,9 +32,15 @@ class EME:
         method picks how junctions treat light that the retained modes cannot
         carry. "dual" (default) returns it to the retained modes and tends to
         overestimate transmission. "admittance" absorbs it and tends to
-        underestimate transmission. After each solve power_uncertainty holds the
-        largest difference in any port-to-port power between the two. A warning
-        is raised above tolerance. Set tolerance=None to skip this check.
+        underestimate transmission.
+
+        After each solve, missing_light estimates the power fraction that the
+        retained modes cannot carry, for light entering in each port of the S
+        matrix. A warning is raised above tolerance.
+        method_difference is the largest difference in port power between the
+        two methods. It shrinks when a device is cut into more slices, even if
+        both answers are wrong, so it is not a convergence test. Set
+        tolerance=None to skip both.
         """
         self.num_periods = num_periods
         self.mesh_z = mesh_z
@@ -70,7 +77,7 @@ class EME:
         self.return_join = None
         self.join_count = 0
         self.flux_gain = self.propagation_gain = None
-        self.power_uncertainty = None
+        self.missing_light = self.method_difference = None
         self.activated_layers = {}
         self.state = 0
         self.signature = None
@@ -122,13 +129,18 @@ class EME:
                     raise ValueError("Port cut splits a degenerate cluster. Request the full cluster")
         self.state = 2
 
+    def _requested(self, section):
+        """Modes before the buffer, plus any that equal the last of them."""
+        modes, count = section.modes, section.num_modes - self.mode_buffer
+        while count < len(modes) and abs(modes[count].neff - modes[count-1].neff) < 1e-6:
+            count += 1
+        return modes[:count]
+
     def _join(self, left, right):
         cls = InterfaceSingleMode if left.num_modes == right.num_modes == 1 else InterfaceMultiMode
         options = {}
         if self.mode_buffer and self.method == "admittance":
-            options["admittance"] = reference_admittance(
-                left.modes[:-self.mode_buffer], right.modes[:-self.mode_buffer]
-            )
+            options["admittance"] = reference_admittance(self._requested(left), self._requested(right))
         interface = cls(left, right, method=self.method, **options)
         d = interface.diagnostics
         d["unmatched"] = unmatched(d["overlap"], left.modes, right.modes,
@@ -179,17 +191,31 @@ class EME:
                 f"model {self.propagation_gain:.6g}). Refine the grid and basis before using this S matrix.",
                 RuntimeWarning, stacklevel=2,
             )
-        self._compare_closures()
+        self._estimate_missing_light()
         self.signature = self._signature()
         self.state = 6
 
-    def _compare_closures(self):
-        """Repeat the assembly with the opposite treatment of missing modes."""
-        self.power_uncertainty = None
+    def _estimate_missing_light(self):
+        self.missing_light = self.method_difference = None
         if self.tolerance is None:
             return
+        self.missing_light = missing_light(
+            self.parts[::2], self.num_periods, (self.network.left_ports, self.network.right_ports))
+        self.method_difference = self._compare_methods()
+        names = self.network.left_pins + self.network.right_pins
+        poor = {n: v for n, v in zip(names, self.missing_light) if v > self.tolerance}
+        if poor:
+            shares = ", ".join(f"{v:.1%} from {n}" for n, v in poor.items())
+            warnings.warn(
+                f"Power may leave the retained modes, about {shares}. "
+                "Compare with more modes or a full-vector solver before relying on this result.",
+                RuntimeWarning, stacklevel=4,
+            )
+
+    def _compare_methods(self):
+        """Repeat the assembly with the other treatment of missing modes."""
         other = copy(self)
-        other.method = "dual" if self.method == "admittance" else "admittance"
+        other.method = "admittance" if self.method == "dual" else "dual"
         other.tolerance, other.require_partner = None, False
         other.networks, other.diagnostics = {}, []
         try:
@@ -198,16 +224,17 @@ class EME:
                 other.propagate_layers()
                 other.build_network()
         except (ValueError, np.linalg.LinAlgError):
-            warnings.warn("Could not estimate the effect of missing modes.", RuntimeWarning, stacklevel=4)
-            return
-        a, b = (abs(e.network.s_params[0])**2 for e in (self, other))
-        self.power_uncertainty = float(np.max(abs(a - b)))
-        if self.power_uncertainty > self.tolerance:
-            warnings.warn(
-                f"Port powers are uncertain by up to {self.power_uncertainty:.2g} because light outside "
-                "the retained modes is not resolved. Treat transmission and reflection as estimates.",
-                RuntimeWarning, stacklevel=4,
-            )
+            return None
+        # Within a group of equal modes only the singular values are physical.
+        nl = self.network.left_ports
+        ports = groups(self.parts[0].modes[:nl])
+        ports += [[nl + i for i in g] for g in groups(self.parts[-1].modes[:self.network.right_ports])]
+        a, b = (e.network.s_params[0] for e in (self, other))
+        return float(max(
+            np.max(abs(np.linalg.svd(a[np.ix_(p, q)], compute_uv=False)**2
+                       - np.linalg.svd(b[np.ix_(p, q)], compute_uv=False)**2))
+            for p in ports for q in ports
+        ))
 
     def propagate(self, left_coeffs=None, right_coeffs=None):
         self.solve_modes()

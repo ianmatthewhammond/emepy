@@ -95,9 +95,9 @@ def test_lossy_or_unknown_materials():
 def test_component_from_a_recipe():
     g = Graph({"wl": "wavelength"})
     g.add("drawn", "component", "wl", component="coupler_straight", settings=dict(length=3, gap=.3), indices=INDICES)
-    g.add("solved", "solve_layout", "drawn", method="modes", num_modes=2, tolerance=.05)
-    g.add("through", "result_power", "solved", source="o1@0", out="o4@0")
-    g.add("sections", "slice", "drawn")
+    g.add("solved", "solve_layout", "drawn", method="fd_modes", num_modes=2, tolerance=.05)
+    g.add("through", "power", "solved", source="o1@0", out="o4@0")
+    g.add("sections", "slice_layout", "drawn")
     out = Graph.from_json(g.output("through", "solved", "sections").to_json()).run(wl=1.55)
     assert out["through"] > .8 and len(out["sections"].ports) == 4
     bad = Graph({"wl": "wavelength"})

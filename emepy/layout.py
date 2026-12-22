@@ -39,7 +39,7 @@ class Layout:
     span: tuple  # start and end along the layout x axis
     wavelength: float
     sidewall_steps: int = 3
-    modes: int = 1
+    port_modes: int = 1
 
     def section(self, x, *, only=None):
         """Cross-section at x, or the waveguide around one lateral position."""
@@ -102,7 +102,7 @@ class Layout:
         nudge = 1e-4
         leads = [self.section(start + nudge), self.section(end - nudge)]
         ports = [
-            Port(name, side, self.section(start + nudge if side == "left" else end - nudge, only=y), self.modes)
+            Port(name, side, self.section(start + nudge if side == "left" else end - nudge, only=y), self.port_modes)
             for name, side, y, _ in self.ports
         ]
         return Device([leads[0], *sections, leads[1]], lengths, self.wavelength, ports)
@@ -134,7 +134,7 @@ class Layout:
                 note = dict(finer.history[-1], slice_length=slice_length, change=change)
                 result = replace(finer, history=result.history + [note], uncertainty=max(base, change))
                 coarse, settled = fine, change <= tolerance
-        if not result.converged:
+        if not result.within_tolerance:
             warnings.warn(
                 f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
                 f"{tolerance:.2g}. See Result.history.",
@@ -159,14 +159,14 @@ def _index(material, wavelength, indices):
     return value.real
 
 
-def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None, ports=None, modes=1,
+def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None, ports=None, port_modes=1,
                    sidewall_steps=3, ignore=(), clearance=0.8):
     """Read a component whose optical ports face west and east.
 
     indices maps material names to an index or a function of wavelength, and
     overrides the active PDK. Drawn layers farther than clearance above or
     below the waveguide layers are left out, along with the names in ignore.
-    modes is the number of modes reported for each port.
+    port_modes is the number of modes reported for each port.
     """
     from gdsfactory.pdk import get_layer_stack, get_layer_tuple
 
@@ -237,7 +237,7 @@ def from_component(component, layer_stack=None, *, wavelength=1.55, indices=None
         blocks.append(Block((None, None), (bottom, None), around["beside"]))
 
     found = tuple((p.name, side, float(p.center[1]), float(p.width)) for side in ("left", "right") for p in sides[side])
-    layout = Layout(tuple(kept), tuple(blocks), background, found, tuple(span), wavelength, sidewall_steps, modes)
+    layout = Layout(tuple(kept), tuple(blocks), background, found, tuple(span), wavelength, sidewall_steps, port_modes)
     if skipped:
         warnings.warn(f"Left out layers far from the waveguide: {skipped}", stacklevel=2)
     return layout
