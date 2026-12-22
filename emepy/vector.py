@@ -17,6 +17,7 @@ from .materials import Si, SiO2
 from .mode import lower_left_lobe
 from .spectral import cascade, interface, pair_integrals
 from .network import repeat
+from .periodic import scatter
 from .sections import CrossSection, PixelSection
 from .vector_pixels import project
 
@@ -455,8 +456,11 @@ class Vector:
             warnings.warn(message, RuntimeWarning, stacklevel=3)
         return report
 
-    def solve(self, widths, lengths):
-        """One more section on each end than interior lengths."""
+    def solve(self, widths, lengths, *, waves=True):
+        """One more section on each end than interior lengths.
+
+        waves=False skips the fields inside, which is much faster for gratings.
+        """
         if len(widths) != len(lengths) + 2:
             raise ValueError("Supply both leads")
         cache = {}
@@ -468,7 +472,7 @@ class Vector:
             layers.append(cache[key])
         if not layers[0].count or not layers[-1].count:
             raise ValueError("Missing guided lead. Refine the basis or expand the domain")
-        solution = cascade(layers, lengths)
+        solution = cascade(layers, lengths) if waves else scatter(layers, lengths)
         self._check(solution.s, layers[0], layers[-1])
         return solution
 

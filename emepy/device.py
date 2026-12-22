@@ -274,12 +274,12 @@ class _Frame:
         return ((1.0, 0.5), 3.0) if room >= 1.0 else ((0.5, 0.5), 4.0)
 
 
-def _vector_run(frame, model):
+def _vector_run(frame, model, *, waves=False):
     """Solve at one resolution. to_ports maps lead modes to the reported ports."""
     sections, ports = frame.sections(), frame.ports()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        solution = model.solve(sections, frame.device.lengths)
+        solution = model.solve(sections, frame.device.lengths, waves=waves)
         ends = dict(left=solution.layers[0], right=solution.layers[-1])
         # A lead with a single waveguide is its own port.
         known = {sections[0]: solution.layers[0], sections[-1]: solution.layers[-1]}
@@ -340,7 +340,7 @@ def _other_beats(new, old):
     by its last change again, and by another quarter of that up or down in turn.
     In a coupler, up to 44% of a change was a change of the difference.
     """
-    from .spectral import cascade
+    from .periodic import scatter
 
     out = []
     for sign in (1, -1):
@@ -351,7 +351,7 @@ def _other_beats(new, old):
                 step = (a.beta[:n] - b.beta[:n]).real
                 beta[:n] += step + sign * abs(step) / 4 * (-1.0) ** np.arange(n)
                 moved[id(a)] = replace(a, beta=beta)
-        out.append(cascade([moved[id(a)] for a in new.layers], new.lengths).s)
+        out.append(scatter([moved[id(a)] for a in new.layers], new.lengths).s)
     return out
 
 

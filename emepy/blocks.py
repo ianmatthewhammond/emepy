@@ -237,6 +237,26 @@ def _join(first, second):
     return Device(first.sections[:-1] + second.sections[1:], first.lengths + second.lengths, first.wavelength, ports)
 
 
+def _repeat_device(cell, *, count):
+    if type(count) is not int or count < 1:
+        raise ValueError("count is a positive integer")
+    if cell.sections[0] != cell.sections[-1]:
+        raise ValueError("Both leads of a repeated cell must be equal")
+    return replace(cell, sections=(cell.sections[0], *cell.sections[1:-1] * count, cell.sections[-1]),
+                   lengths=cell.lengths * count)
+
+
+def _bloch_modes(network, period, *, count=2):
+    from .periodic import bloch
+
+    _match(network.left, network.right)
+    if not hasattr(network.left, "count") or not hasattr(network.left, "beta") or not period > 0:
+        raise ValueError("Bloch modes need a cell between complete mode sets, and a positive period")
+    wavelength = network.left.model.wavelength if hasattr(network.left, "model") else network.left.trace_space[-1]
+    found = bloch(network.s, network.left, period, wavelength, count)
+    return dict(index=found.index.tolist(), loss_per_period=found.loss.tolist(), guided_share=found.guided.tolist())
+
+
 def _reverse(device):
     ports = [replace(p, side="right" if p.side == "left" else "left") for p in device.ports]
     return replace(device, sections=device.sections[::-1], lengths=device.lengths[::-1], ports=ports)
@@ -428,6 +448,9 @@ for _name, _op in {
                              "p": "Part of the angle turned while the curvature changes, above 0 and at most 1",
                              "slices": "Uniform steps in each ramp. Increase until powers settle"}),
     "join": Operation(("device", "device"), "device", _join, "Two devices end to end. Their shared lead must be equal."),
+    "repeat_device": Operation(("device",), "device", _repeat_device,
+                               "The same device many times in a row, such as one period of a grating. Solving 1000 "
+                               "periods costs little more than solving a few.", {"count": "Number of repetitions"}),
     "reverse_device": Operation(("device",), "device", _reverse, "The same device entered from the other side."),
     "solve": Operation(("device",), "result", _solve,
                        "Solve a whole device and estimate the uncertainty. The simplest and safest choice.",
@@ -481,6 +504,10 @@ for _name, _op in {
                          "Connect two networks, including reflections between them."),
     "repeat": Operation(("network",), "network", _repeat, "Many equal cells in a row, by doubling.",
                         {"count": "Number of cells"}),
+    "bloch_modes": Operation(("network", "length"), "report", _bloch_modes,
+                             "Waves of an endless grating, from one cell of the given period. The index is folded into "
+                             "the first Brillouin zone. A large loss per period means a stop band or radiation.",
+                             {"count": "Number of waves, the one most like the fundamental mode first"}),
     "ports": Operation(("network",), "ports", _ports, "Keep only channels that leave the device."),
     "power": Operation(("result|ports",), "power", _power, "Power fraction from one port to another.",
                        {"source": "Incident port, side and mode number", "out": "Outgoing port"}),

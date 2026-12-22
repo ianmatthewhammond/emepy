@@ -27,6 +27,15 @@ Bends
 
 .. autofunction:: emepy.bends.euler
 
+Repeated cells
+--------------
+
+.. autofunction:: emepy.periodic.scatter
+
+.. autofunction:: emepy.periodic.bloch
+
+.. autoclass:: emepy.periodic.BlochModes
+
 Solver graphs
 -------------
 
