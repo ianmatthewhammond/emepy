@@ -55,7 +55,7 @@ class CrossSection:
         return cls((block,), clad)
 
     def data(self):
-        """Plain values for JSON. CrossSection(**data) restores the section."""
+        """Plain values for JSON. ``CrossSection(**data)`` restores the section."""
         blocks = [dict(x=list(b.x), y=list(b.y), index=b.index) for b in self.blocks]
         return dict(blocks=blocks, background=self.background)
 

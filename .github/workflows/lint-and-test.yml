@@ -51,6 +51,16 @@ jobs:
       - run: python -c "import emepy.ann"
         working-directory: /tmp
 
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install '.[docs]'
+      - run: make -C docs html SPHINXOPTS="-W --keep-going"
+
   layout:
     runs-on: ubuntu-latest
     steps:

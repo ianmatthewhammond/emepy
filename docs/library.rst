@@ -1,6 +1,90 @@
-===============================
-EMEPy Complete User Library
-===============================
+=============
+API reference
+=============
+
+Devices
+-------
+
+.. autoclass:: emepy.sections.Block
+   :members:
+
+.. autoclass:: emepy.sections.CrossSection
+   :members:
+
+.. autoclass:: emepy.device.Port
+   :members:
+
+.. autoclass:: emepy.device.Device
+   :members:
+
+.. autoclass:: emepy.device.Result
+   :members:
+
+Solver graphs
+-------------
+
+.. autoclass:: emepy.graph.Graph
+   :members:
+
+.. autoclass:: emepy.graph.Operation
+   :members:
+
+.. autoclass:: emepy.graph.Ref
+   :members:
+
+.. autofunction:: emepy.graph.catalog
+
+.. autofunction:: emepy.graph.kinds
+
+.. autofunction:: emepy.graph.register
+
+.. autofunction:: emepy.graph.register_kind
+
+.. autofunction:: emepy.graph.rename
+
+.. autofunction:: emepy.graph.fold_periods
+
+Layouts
+-------
+
+.. autofunction:: emepy.layout.from_component
+
+.. autoclass:: emepy.layout.Layout
+   :members:
+
+.. autofunction:: emepy.layout.sdict
+
+Gradients and circuits
+----------------------
+
+.. autoclass:: emepy.gradient.Scattering
+   :members:
+
+.. autofunction:: emepy.gradient.power_gradient
+
+.. autofunction:: emepy.autodiff.scattering_model
+
+.. autofunction:: emepy.autodiff.sax_component
+
+.. autofunction:: emepy.simphony.sampled_model
+
+Agents
+------
+
+.. autofunction:: emepy.agent.handle
+
+.. autofunction:: emepy.agent.check
+
+.. autofunction:: emepy.agent.run
+
+Full-vector solvers
+-------------------
+
+.. autoclass:: emepy.vector.Vector
+   :members:
+
+.. autoclass:: emepy.spectral.Strip
+   :members:
 
 Mode
 ----
@@ -8,20 +92,14 @@ Mode
 .. autoclass:: emepy.mode.Mode
    :members:
 
-   .. automethod:: __init__
-
 EME
 ---
 
 .. autoclass:: emepy.eme.EME
    :members:
 
-   .. automethod:: __init__
-
 .. autoclass:: emepy.lumerical.LumEME
    :members:
-
-   .. automethod:: __init__
 
 Models 
 ------
@@ -29,30 +107,17 @@ Models
 .. autoclass:: emepy.models.Layer
    :members:
 
-   .. automethod:: __init__
-
 ModeSolver
 ----------
 
 .. autoclass:: emepy.fd.ModeSolver
    :members:
 
-   .. automethod:: __init__
-
 .. autoclass:: emepy.lumerical.MSLumerical
    :members:
 
-   .. automethod:: __init__
-
 .. autoclass:: emepy.fd.MSEMpy
    :members:
-
-   .. automethod:: __init__
-
-.. autoclass:: emepy.fd.MSPickle
-   :members:
-
-   .. automethod:: __init__
 
 Geometry 
 --------
@@ -62,12 +127,8 @@ EMEPy now offers geometry abstractions that allow users to more easily implement
 .. autoclass:: emepy.geometries.Geometry
    :members:
 
-   .. automethod:: __init__
-
 .. autoclass:: emepy.geometries.Waveguide
    :members:
-
-   .. automethod:: __init__
 
 Monitors
 --------
@@ -75,26 +136,17 @@ Monitors
 .. autoclass:: emepy.monitors.Monitor
    :members:
 
-   .. automethod:: __init__
-
-
 Neural Network Acceleration
 ---------------------------
 
 .. autoclass:: emepy.ann.MSNeuralNetwork
    :members:
 
-   .. automethod:: __init__
-
 .. autoclass:: emepy.ann.ANN
    :members:
 
-   .. automethod:: __init__
-
 .. autoclass:: emepy.ann.Network
    :members:
-
-   .. automethod:: __init__
 
 Tools
 -----
@@ -102,8 +154,6 @@ Tools
 EMEPy offers functions to the user that can be called. These are mostly important for the library backend however. 
 
 .. autofunction:: emepy.tools.get_epsfunc
-
-.. autofunction:: emepy.tools.get_epsfunc_epsfunc
 
 .. autofunction:: emepy.tools.create_polygon
 
@@ -114,7 +164,3 @@ EMEPy offers functions to the user that can be called. These are mostly importan
 .. autofunction:: emepy.tools.into_chunks
 
 .. autofunction:: emepy.tools.from_chunks
-
-.. autofunction:: emepy.tools._get_eps
-
-.. autofunction:: emepy.tools.compute_other_fields_2D
