@@ -72,7 +72,11 @@ class CrossSection:
                  for k in "xy"]
         if not all(spans):
             raise ValueError("The section has no core above the background index")
-        return self.shifted(*(-(min(v) + max(v)) / 2 for v in spans))
+        moved = self.shifted(*(-(min(v) + max(v)) / 2 for v in spans))
+        # Shifting rounds. Leave no trace of where the section was drawn.
+        blocks = (Block(*(tuple(None if v is None else round(v, 9) + 0.0 for v in span) for span in (b.x, b.y)),
+                        b.index) for b in moved.blocks)
+        return CrossSection(tuple(blocks), self.background)
 
     def pixels(self, box, background=None):
         """Exact map of this section inside a centered window (width, height)."""
