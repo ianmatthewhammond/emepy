@@ -28,6 +28,7 @@ Documentation = "https://emepy.readthedocs.io"
 ann = ["torch", "scikit-learn"]
 jax = ["jax>=0.4.38"]
 layout = ["gdsfactory>=9.29.1,<10"]
+mcp = ["mcp>=2,<3"]
 mpi = ["mpi4py"]
 tidy3d = ["tidy3d"]
 sax = ["sax>=0.17,<0.19"]

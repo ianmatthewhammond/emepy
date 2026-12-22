@@ -6,6 +6,7 @@ written, stored and checked before anything runs. See emepy.blocks for the
 blocks that ship with EMEPy, and catalog() for their descriptions.
 """
 
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 from inspect import Parameter, signature
@@ -75,6 +76,8 @@ class Node:
         return self.refs + tuple(v.name for v in self.attrs.values() if isinstance(v, Ref))
 
 
+_OBSERVER = ContextVar("observer", default=None)
+_PATH = ContextVar("path", default=())
 _REGISTRY = {}
 _KINDS = {}
 _RENAMED = {}
@@ -419,16 +422,33 @@ class Program:
         for node, op, attrs in nodes:
             options = {k: values[v.name] if isinstance(v, Ref) else v for k, v in attrs.items()}
             try:
-                value = op.fn(*(values[k] for k in node.refs), **options)
+                path = _PATH.get() + (node.name,)
+                token = _PATH.set(path)
+                try:
+                    value = op.fn(*(values[k] for k in node.refs), **options)
+                finally:
+                    _PATH.reset(token)
                 _check(self.kinds[node.name], value)
             except (ValueError, TypeError, ArithmeticError, np.linalg.LinAlgError) as error:
                 error.add_note(f"in graph node {node.name} ({node.op})")
                 raise
             values[node.name] = value
+            if _OBSERVER.get() is not None:
+                _OBSERVER.get()("/".join(path), value)
         return values
 
-    def run(self, values):
-        done = self._evaluate(self._inputs(values), self.plan)
+    def run(self, values, observe=None):
+        """Evaluate the outputs.
+
+        observe(path, value) sees every node as it finishes, including those
+        inside sweeps and loops, whose path starts with the outer node.
+        """
+        token = None if observe is None else _OBSERVER.set(observe)
+        try:
+            done = self._evaluate(self._inputs(values), self.plan)
+        finally:
+            if token is not None:
+                _OBSERVER.reset(token)
         return {name: done[name] for name in self.outputs}
 
     def run_many(self, base, name, points):
