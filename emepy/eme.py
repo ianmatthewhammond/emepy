@@ -259,7 +259,7 @@ class EME:
         return self.network.s_parameters(freqs)
 
     def network_gradient(self, source=0, target=None):
-        """Return |S[target,source]|² with its derivatives for every layer length."""
+        """Return ``|S[target,source]|²`` with its derivatives for every layer length."""
         from .adjoint import network_gradient
 
         return network_gradient(self, source, target)

@@ -1,49 +1,21 @@
-# Configuration file for the Sphinx documentation builder.
-#
-# This file only contains a selection of the most common options. For a full
-# list see the documentation:
-# https://www.sphinx-doc.org/en/master/usage/configuration.html
+"""Sphinx configuration. Build with: pip install '.[docs]' && make -C docs html"""
 
-# -- Path setup --------------------------------------------------------------
+from emepy import __version__
 
-# If extensions (or modules to document with autodoc) are in another directory,
-# add these directories to sys.path here. If the directory is relative to the
-# documentation root, use os.path.abspath to make it absolute, like shown here.
-#
-# import os
-# import sys
-# sys.path.insert(0, os.path.abspath('.'))
-
-
-# -- Project information -----------------------------------------------------
-
-project = "EMEpy"
+project = "EMEPy"
 copyright = "2020, Ian Hammond"
 author = "Ian Hammond"
+release = __version__
 
-# The full version, including alpha/beta/rc tags
-release = "1.0.0"
-
-extensions = ["recommonmark", "sphinx_rtd_theme", "sphinx.ext.napoleon", "sphinx.ext.autodoc"]
-
-
-# Add any paths that contain templates here, relative to this directory.
-# templates_path = ["_templates"]
-
-# List of patterns, relative to source directory, that match files and
-# directories to ignore when looking for source files.
-# This pattern also affects html_static_path and html_extra_path.
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
-
-
-# -- Options for HTML output -------------------------------------------------
-
-# The theme to use for HTML and HTML Help pages.  See the documentation for
-# a list of builtin themes.
-#
+extensions = ["myst_parser", "sphinx.ext.autodoc", "sphinx.ext.napoleon"]
 html_theme = "sphinx_rtd_theme"
+html_static_path = ["_static"]
+html_css_files = ["tables.css"]
 
-# Add any paths that contain custom static files (such as style sheets) here,
-# relative to this directory. They are copied after the builtin static files,
-# so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = []
+# The last three pages describe scripts and an API that no longer exist.
+exclude_patterns = ["_build", "old_docs", "presentations", "taper.md", "bragg.md", "eigenmodes.md"]
+
+# Optional packages are not needed to read the documentation.
+autodoc_mock_imports = ["torch", "sklearn"]
+autodoc_member_order = "bysource"
+myst_heading_anchors = 3
