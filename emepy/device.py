@@ -251,8 +251,8 @@ def _other_beats(new, old):
 
     Beating between modes makes power swing with length. Two runs near a maximum
     can agree although the phase between the modes still moves. Each index moves
-    by its last change again, and by another quarter of that up or down in turn. In a coupler, up to 44% of a change
-    was found to be a change of the difference.
+    by its last change again, and by another quarter of that up or down in turn.
+    In a coupler, up to 44% of a change was a change of the difference.
     """
     from .spectral import cascade
 
