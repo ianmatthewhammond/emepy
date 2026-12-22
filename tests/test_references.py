@@ -3,6 +3,8 @@ https://github.com/BYUCamachoLab/emepy/issues/12
 The external files are not bundled. Only magnitudes at the aligned ports
 are comparable because the reference phase convention is unspecified.
 """
+import warnings
+
 import numpy as np
 import pytest
 from emepy import EME, Layer, MSEMpy, vertices_to_n
@@ -39,9 +41,11 @@ def test_lumerical_rib():
 def test_missing_mode_warning():
     eme = rib("dual")
     eme.tolerance = .01
-    with pytest.warns(RuntimeWarning, match="retained modes"):
+    with pytest.warns(RuntimeWarning, match="leave the retained modes"):
         eme.propagate()
-    assert .01 < eme.power_uncertainty < .05
+    # The reference loses 2.3% of the power in the first mode.
+    assert .01 < eme.missing_light[0] < .2
+    assert .01 < eme.method_difference < .05
 
 
 @pytest.mark.parametrize("method", ["dual", "admittance"])
@@ -82,3 +86,35 @@ def test_default_on_gradual_devices(widths, lengths, reference):
     ]
     assert default == pytest.approx(reference, abs=.005)
     assert absorbing < reference - .03
+
+
+def slices(start, end, length, count):
+    widths = start + (end - start) * (np.arange(count) + .5) / count
+    return EME([strip(w, l) for w, l in zip([start, *widths, end], [0, *[length / count] * count, 0])],
+               cache_size=count + 2)
+
+
+@pytest.mark.parametrize("length, reference", [(.02, .895), (.5, .960)])
+def test_more_slices_cannot_hide_a_steep_taper(length, reference):
+    """The two methods agree on the same wrong answer as slices get thinner."""
+    found = []
+    for count in (4, 24):
+        eme = slices(.5, 1., length, count)
+        with pytest.warns(RuntimeWarning, match="leave the retained modes"):
+            eme.propagate()
+        found.append((eme.missing_light[0], eme.method_difference))
+        error = abs(abs(eme.s_parameters()[0, 1, 0])**2 - reference)
+        assert error > .03 and eme.missing_light[0] > error
+    (coarse, coarse_gap), (fine, fine_gap) = found
+    assert fine == pytest.approx(coarse, rel=.1)
+    assert fine_gap < .6 * coarse_gap
+
+
+def test_gradual_taper_does_not_warn():
+    eme = slices(.5, 1., 10., 20)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        eme.propagate()
+    assert max(eme.missing_light) < .01
+    # Reference .9983 from the full-vector solver.
+    assert abs(eme.s_parameters()[0, 1, 0])**2 == pytest.approx(.9983, abs=.005)

@@ -104,3 +104,38 @@ def test_direct_sampled_reference():
     assert d["flux_gain"] <= 1 + 1e-12
     assert d["e_residual"][0] > .01
     assert d["h_residual"][0] > .01
+
+
+def rotated(modes, angle):
+    a, b = modes
+    return [a*np.cos(angle) + b*np.sin(angle), b*np.cos(angle) - a*np.sin(angle)]
+
+
+def test_checks_do_not_depend_on_the_basis_of_equal_modes():
+    right = wave()
+    for name in ("Ex", "Hy"):
+        setattr(right, name, getattr(right, name) * (1 + .5*x[:, None]))
+    right.normalize()
+    found = []
+    for angle in (0, .3, np.pi/4):
+        left = rotated([wave(), wave(pol=1)], angle)
+        eme = EME([Layer(Fixed(*left), 2, 1., .1), Layer(Fixed(right, wave(pol=1)), 2, 1., .1)])
+        eme.propagate()
+        found.append([*eme.missing_light, eme.method_difference])
+    np.testing.assert_allclose(found, [found[0]]*3, rtol=1e-9)
+    assert 1e-3 < found[0][0] < .5
+
+
+def test_buffer_may_hold_half_of_an_equal_pair():
+    aux = wave(pol=1)
+    aux.neff = 1.3
+    end = wave()*.8 + wave()*0
+    end.Ex = end.Ex * (1 + np.cos(np.pi*x[:, None]))
+    end.Hy = end.Hy * (1 + np.cos(np.pi*x[:, None]))
+    pair = [wave(), wave(4., pol=1)]
+    found = []
+    for middle in (pair, pair[::-1], rotated(pair, np.pi/4)):
+        sections = [Fixed(end, aux), Fixed(*middle), Fixed(end, aux)]
+        eme = EME([Layer(f, 1, 1., .2) for f in sections], method="admittance", mode_buffer=1, tolerance=None)
+        found.append(abs(eme.s_parameters()[0, 1, 0])**2)
+    np.testing.assert_allclose(found, found[0], rtol=1e-9)
