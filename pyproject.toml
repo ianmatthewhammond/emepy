@@ -18,8 +18,6 @@ dependencies = [
     "shapely>=2",
     "tqdm",
     "ElectroMagneticPython>=3.0.2,<4",
-    # Simphony 0.7 removed the Model and Subcircuit classes used by emepy.models.
-    "simphony>=0.6.1,<0.7",
 ]
 
 [project.urls]
