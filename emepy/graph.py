@@ -147,8 +147,9 @@ def _current(op, attrs):
         new, options = _RENAMED[op]
         moved = {options.get(k, k): v for k, v in attrs.items()}
         if new != op or moved.keys() != attrs.keys():
-            warnings.warn(f"Block {op} in this recipe now reads {new}{tuple(sorted(moved))}", DeprecationWarning,
-                          stacklevel=4)
+            changes = [f"{op} is now {new}"] if new != op else []
+            changes += [f"option {k} of {new} is now {v}" for k, v in options.items() if k in attrs]
+            warnings.warn(f"This recipe uses old names: {', '.join(changes)}", DeprecationWarning, stacklevel=4)
         op, attrs = new, moved
     return op, attrs
 
