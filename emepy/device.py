@@ -332,7 +332,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         start = perf_counter()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            model = Vector(order=order, box=box, padding=padding, symmetry=even, height=core[1],
+            # A weaker absorber reflects light that a grating or a step radiates.
+            model = Vector(order=order, box=box, padding=padding, stretch=4.0, symmetry=even, height=core[1],
                            wavelength=device.wavelength, core=background, clad=background)
             solution = model.solve(sections, device.lengths)
             ends = dict(left=solution.layers[0], right=solution.layers[-1])
