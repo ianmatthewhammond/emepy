@@ -160,7 +160,7 @@ class Device:
         if not result.within_tolerance:
             warnings.warn(
                 f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
-                f"{tolerance:.2g}. See Result.history.",
+                f"{tolerance:.2g}. {_reason(result.history)}See Result.history.",
                 RuntimeWarning, stacklevel=2,
             )
         return result
@@ -194,6 +194,11 @@ def _to_ports(s, ports, leads, overlap, *, transpose=False):
     return (c if transpose else c.conj()) @ s @ c.T, tuple(names), missing
 
 
+def _reason(history):
+    error = history[-1].get("error") if history else None
+    return f"The last refinement failed: {error}. " if error else ""
+
+
 def _even(section, box):
     p = section.pixels(box)
     return tuple(
@@ -209,9 +214,73 @@ def _change(a, b):
     return float(np.max(abs(abs(a) ** 2 - abs(b) ** 2)))
 
 
+def _fringes(new, old):
+    """How much power reflections could move between ports, given the index error.
+
+    Reflections interfere with the phase between them, and the phase follows
+    from the effective indices. Powers can agree between two coarse runs that
+    both put a stop band or a fringe in the wrong place. This adds up the small
+    reflections of each guided mode for every index shift up to the change
+    between the runs, and returns the largest difference in reflected power.
+    """
+    layers, lengths = new.layers, np.r_[0.0, new.lengths]
+    total = np.sum(lengths)
+    worst = 0.0
+    if not total:
+        return worst
+    for m in range(min(min(b.count for b in layers), min(b.count for b in old.layers))):
+        beta = np.array([b.beta[m].real for b in layers[:-1]])
+        shift = np.max(abs(beta - [b.beta[m].real for b in old.layers[:-1]]))
+        steps = [(a.e[:, m] @ b.h[:, m] - b.e[:, m] @ a.h[:, m]) / 2 if a is not b else 0.0
+                 for a, b in zip(layers, layers[1:])]
+        at = np.cumsum(lengths)
+        shifts = np.linspace(-shift, shift, 2 * int(np.ceil(8 * shift * total / np.pi)) + 1)
+        phase = np.exp(2j * np.cumsum(beta * lengths))
+        sums = np.concatenate([
+            abs(np.exp(2j * np.outer(part, at)) @ (np.array(steps) * phase))
+            for part in np.array_split(shifts, max(1, len(shifts) * len(at) // 1_000_000))
+        ])
+        power = np.tanh(sums) ** 2
+        worst = max(worst, float(np.max(abs(power - power[len(power) // 2]))))
+    return worst
+
+
+def _mismatch(new, old):
+    """Change in the loss at junctions, judged by how far the fields reach.
+
+    The power through a junction can turn around as the basis gets finer, so
+    two runs can agree by accident. The decay of the fields outside the core
+    keeps moving in that case. Two decaying fields fit to 1 - ((a-b)/(a+b))².
+    """
+    def loss(solution):
+        k = 2 * np.pi / solution.layers[0].model.wavelength * solution.layers[0].model.clad
+        decay = np.array([np.sqrt(max(b.beta[0].real ** 2 - k**2, 0.0)) if b.count else 0.0 for b in solution.layers])
+        a, b = decay[:-1], decay[1:]
+        return ((a - b) / np.maximum(a + b, 1e-12)) ** 2
+
+    return min(1.0, float(np.sum(abs(loss(new) - loss(old)))))
+
+
+def _reach(solution):
+    """Window margin that holds the field of the fundamental mode of both leads.
+
+    The field decays outside the core, slowly for a weakly guiding one. This is
+    2.5 decay lengths, where the power density is below 1%, up to 2 µm. Widening
+    the window tests whether more is needed.
+    """
+    model = solution.layers[0].model
+    k = 2 * np.pi / model.wavelength
+    beta = min(solution.layers[i].beta[0].real for i in (0, -1))
+    return float(min(2.5 / np.sqrt(beta**2 - (k * model.clad) ** 2), 2.0))
+
+
 def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=(3, 4, 5, 6.5, 8, 10),
                   max_size=1500):
     """Raise harmonics per micrometer until powers settle, then widen the window.
+
+    Settled means that port powers, their possible change from interference or
+    field size, and any gain in power all stay within the tolerance. margin is the starting
+    window around the core. It grows if the leads guide weakly.
 
     excitation="te0" keeps only modes that the fundamental quasi-TE mode can
     couple to, using each axis on which the whole device is symmetric. It gives
@@ -263,40 +332,78 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
             s, names, missing = solution.s, _names(*counts), 0.0
             neff = [end.beta[: end.count].real / k for end in ends.values()]
         history[-1]["seconds"] = round(perf_counter() - start, 3)
-        return SimpleNamespace(s=s, names=names, neff=np.concatenate(neff), missing=missing, symmetry=even)
+        return SimpleNamespace(s=s, names=names, neff=np.concatenate(neff), missing=missing, symmetry=even,
+                               solution=solution)
 
-    uncertainty, previous, best = 1.0, None, None
+    def compare(new, old):
+        note = history[-1]
+        note["change"] = _change(new.s, old.s)
+        note["fringes"] = _fringes(new.solution, old.solution)
+        note["mismatch"] = _mismatch(new.solution, old.solution)
+        note["gain"] = max(0.0, float(np.linalg.norm(new.s, 2) ** 2 - 1))
+        return max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
+
+    def widen(density, margin):
+        """A run that only tests or enlarges the window. None if it is not possible."""
+        try:
+            wide = run(density, margin)
+            problem = "max_size reached"
+        except ValueError as error:
+            wide, problem = None, str(error)
+        if wide is None:
+            history.append(dict(density=density, margin=margin, error=problem))
+        return wide
+
+    floor, uncertainty, previous, best, tested = margin, 1.0, None, None, False
     for density in densities:
         try:
             solution = run(density, margin)
         except ValueError as error:
-            # Coarse bases can lack a clean guided mode. Finer ones recover.
+            # Coarse bases can lack a clean guided mode. Finer ones recover. A
+            # mode that reaches past the window can be missing as well.
             history.append(dict(density=density, margin=margin, error=str(error)))
-            previous = None
+            previous, margin = None, 1.25 * margin
             continue
         if solution is None:
             history.append(dict(density=density, margin=margin, error="max_size reached"))
             break
-        best = solution
+        best, reach = solution, _reach(solution.solution)
+        if margin < 0.8 * reach:
+            margin, previous, uncertainty = reach, None, 1.0
+            solution = widen(density, margin)
+            if solution is None:
+                continue
+            best = solution
         if previous is not None:
-            uncertainty = history[-1]["change"] = _change(solution.s, previous.s)
+            uncertainty = compare(solution, previous)
             if solution.neff.shape == previous.neff.shape:
                 history[-1]["neff_change"] = float(np.max(abs(solution.neff - previous.neff)))
             if uncertainty <= tolerance:
-                wide = run(density, 1.5 * margin)
+                wide = widen(density, 1.5 * margin)
+                tested = True
                 if wide is None:
-                    history.append(dict(density=density, margin=1.5 * margin, error="max_size reached"))
                     uncertainty = max(uncertainty, 2 * tolerance)
                     break
-                moved = history[-1]["change"] = _change(wide.s, solution.s)
+                moved = compare(wide, solution)
                 best, uncertainty = wide, max(uncertainty, moved, wide.missing)
                 if moved <= tolerance:
                     break
-                margin *= 1.5
+                margin = floor = 1.5 * margin
                 solution = wide
         previous = solution
+        # Coarse runs exaggerate how far the field reaches.
+        margin = max(floor, min(margin, _reach(solution.solution)))
     if best is None:
-        raise ValueError(f"No usable solution. Last problem: {history[-1].get('error')}")
+        raise ValueError(f"No usable solution. Last problem: {history[-1].get('error')}. A weakly guiding or thin "
+                         "core needs a larger margin, and a large window needs a larger max_size")
+    if previous is not None and not tested:
+        # The densities ran out first. The window still needs a test.
+        last = [h for h in history if "size" in h][-1]
+        wide = widen(last["density"], 1.5 * last["margin"])
+        if wide is None:
+            uncertainty = max(uncertainty, 2 * tolerance)
+        else:
+            uncertainty, best = max(uncertainty, compare(wide, best), wide.missing), wide
     return Result(best.s, best.names, device.wavelength, "vector", uncertainty, tolerance, best.neff, history,
                   symmetry=best.symmetry)
 

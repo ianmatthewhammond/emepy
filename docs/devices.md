@@ -41,13 +41,26 @@ Use the higher-index cladding as the background. Materials are lossless and isot
 | Accuracy | Refines itself until port powers settle within `tolerance` | Estimates the light it misses. Never reports `converged` |
 | Cost | Grows quickly with the width and height of the window | Moderate on wide sections |
 
-For the vector method, `uncertainty` is the largest change in any port power when the basis became finer and the window wider. That is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false.
+For the vector method, each step to a finer basis or a wider window records in `history`:
+
+| Entry | Meaning |
+|---|---|
+| `change` | Largest change in any port power |
+| `fringes` | How far reflections could move power, given how much the effective indices still change. Two coarse runs can agree because both miss a stop band |
+| `mismatch` | Change in junction loss expected from how far the fields reach outside the core |
+| `gain` | Power created, which a lossless device cannot do |
+
+`uncertainty` is the largest of these in the last steps. That is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false.
 
 For the fd_modes method, `uncertainty` estimates the power outside the retained modes. Nothing has been refined to confirm it, so `converged` stays false even when the estimate is small. Compare with the vector method before relying on the result.
 
 `excitation="te0"` skips modes that the fundamental quasi-TE mode cannot couple to in a symmetric device. It is much faster, and ports are then numbered among the remaining modes.
 
-Long gratings are the hardest case. Their stop band moves with the effective index, so check the spectrum as well as one wavelength.
+`converged` is about powers. Phases need finer effective indices, and settle later in long devices.
+
+Long gratings are the hardest case. Their stop band moves with the effective index, so check the spectrum as well as one wavelength. Many will not converge within the default `max_size`.
+
+The window starts at 0.5 µm around the core and grows for weakly guiding leads. Cores with little contrast or much thinner than 0.2 µm can still fail with "Missing guided lead". Give them a larger `margin`, such as 4, and lower `densities`, such as `(1, 1.5, 2)`.
 
 ## Using the solver directly
 

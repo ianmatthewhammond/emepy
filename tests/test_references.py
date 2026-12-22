@@ -118,3 +118,16 @@ def test_gradual_taper_does_not_warn():
     assert max(eme.missing_light) < .01
     # Reference .9983 from the full-vector solver.
     assert abs(eme.s_parameters()[0, 1, 0])**2 == pytest.approx(.9983, abs=.005)
+
+
+def test_gratings_that_radiate_warn():
+    """One mode gives 100% transmission. The full-vector solver loses 6% and 19%."""
+    x, y = np.linspace(-1.05, 1.05, 57), np.linspace(-.91, .91, 49)
+    for widths, periods, loss in (((.49, .51), 100, .06), ((.46, .54), 20, .187)):
+        layers = [Layer(MSEMpy(1.55, w, .22, x=x, y=y, core_index=3.48, cladding_index=1.44), 1, 1.55, .25)
+                  for w in widths]
+        eme = EME(layers, num_periods=periods, quiet=True)
+        with pytest.warns(RuntimeWarning, match="may leave"):
+            s = eme.s_parameters()[0]
+        assert abs(s[1, 0]) ** 2 > .999
+        assert loss / 2.5 < max(eme.missing_light) < 2.5 * loss

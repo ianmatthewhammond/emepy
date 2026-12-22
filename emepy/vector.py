@@ -313,7 +313,9 @@ class Vector:
         if np.min(abs(beta)) < 1.0e-6 * k0:
             raise ValueError("Channel near cutoff. Increase the transverse order or change the box")
         guided = (beta.real > k0 * self.clad) & (abs(beta.imag) < self.guided_tol * k0)
-        beta[(beta.imag < 0) & ~guided] *= -1
+        # A finite basis can give a wave that travels forward a slightly negative
+        # decay. Only turn around waves that really decay backward.
+        beta[(beta.real + beta.imag < 0) & ~guided] *= -1
         sort = np.lexsort((-beta.real, ~guided))
         e, beta = e[:, sort], beta[sort]
         h = (q @ e) / beta
@@ -342,6 +344,7 @@ class Vector:
         raw = beta.copy()
         if self.lossless:
             beta[:n] = beta[:n].real
+            beta = beta.real + 1j * np.maximum(beta.imag, 0)
         return _Basis(beta, e, h, n, self, raw)
 
     def _signs(self, h):
@@ -462,7 +465,7 @@ class Vector:
             fb_opp = fb * opp
             if self.lossless:
                 # Only the real part of each guided propagation constant moves.
-                own = np.arange(layer.count)
+                own = np.flatnonzero((np.arange(len(layer.beta)) < layer.count) | (layer.beta != layer.raw_beta))
                 fb_opp[own, own] = 1j * fb_opp[own, own].imag
             dQ = e @ (ff * same + fb_opp) @ e.T
             dP = h @ (fb_opp - ff * same) @ h.T
