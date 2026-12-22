@@ -20,6 +20,7 @@ import warnings
 import numpy as np
 
 from . import __version__
+from .blocks import Channels, Network, Ports
 from .device import Device, Result
 from .graph import Graph, Program, catalog, kinds
 
@@ -44,8 +45,11 @@ def encode(value):
         return [encode(v) for v in value]
     if hasattr(value, "data") and callable(value.data):
         return encode(value.data())
-    if hasattr(value, "s") and hasattr(value, "left"):
-        sides = [v if isinstance(v, int) else len(v.beta) for v in (value.left, value.right)]
+    if isinstance(value, Ports):
+        return dict(s=encode(np.asarray(value.s)), ports=list(value.names))
+    if isinstance(value, Network):
+        sides = [v if isinstance(v, int) else v.count if isinstance(v, Channels) else len(v.beta)
+                 for v in (value.left, value.right)]
         return dict(s=encode(np.asarray(value.s)), left=sides[0], right=sides[1])
     if hasattr(value, "beta"):
         return dict(beta=encode(np.asarray(value.beta)[: value.count]), modes=int(value.count))
@@ -62,22 +66,33 @@ def _problem(error):
 
 def check(recipe):
     """Check every connection and option of a recipe without running it."""
-    program = Program(_recipe(recipe))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        program = Program(_recipe(recipe))
     return dict(
         inputs=program.inputs,
         outputs={name: program.kinds[name] for name in program.outputs},
         nodes=[dict(name=node.name, block=node.op, gives=program.kinds[node.name]) for node, _, _ in program.plan],
+        warnings=sorted({str(w.message) for w in caught}),
     )
+
+
+def pin(recipe):
+    """The same recipe with current block names and every default written out, to save with a design."""
+    return json.loads(_recipe(recipe).pinned().to_json())
 
 
 def _audit(name, value):
     """The evidence for one node, or None when it carries no solution."""
     if isinstance(value, Result):
-        found = dict(node=name, ok=value.converged, uncertainty=value.uncertainty, tolerance=value.tolerance)
-        if not value.converged:
+        ok = True if value.converged else None if value.within_tolerance else False
+        found = dict(node=name, ok=ok, uncertainty=value.uncertainty, tolerance=value.tolerance)
+        if ok is None:
+            found["advice"] = "This method cannot confirm its own answer. Compare with method vector"
+        elif not ok:
             found["advice"] = "Raise tolerance, simplify the device, or read the history of the result"
         return found
-    if type(value).__name__ == "Ports":
+    if isinstance(value, Ports):
         gain = float(np.linalg.norm(value.s, 2) ** 2)
         found = dict(node=name, ok=None if gain <= GAIN_LIMIT else False, max_gain=gain)
         found["advice"] = (
@@ -90,7 +105,6 @@ def _audit(name, value):
 
 def run(recipe, inputs=None):
     """Run a recipe. verified is true only if every solve confirmed its own convergence."""
-    program = Program(_recipe(recipe))
     checks = {}
 
     def observe(name, value):
@@ -102,7 +116,7 @@ def run(recipe, inputs=None):
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        outputs = program.run(dict(inputs or {}), observe)
+        outputs = Program(_recipe(recipe)).run(dict(inputs or {}), observe)
     return dict(
         outputs=encode(outputs),
         verified=bool(checks) and all(c["ok"] is True for c in checks.values()),
@@ -133,10 +147,10 @@ EXAMPLES = {
             nodes=[
                 dict(name="si", op="material", refs=["wl"], attrs=dict(name="si")),
                 dict(name="oxide", op="material", refs=["wl"], attrs=dict(name="sio2")),
-                dict(name="shape", op="taper", refs=["narrow", "wide", "length"],
+                dict(name="shape", op="linear_strip_taper", refs=["narrow", "wide", "length"],
                      attrs=dict(slices=8, core={"$ref": "si"}, clad={"$ref": "oxide"}, wavelength={"$ref": "wl"})),
                 dict(name="solved", op="solve", refs=["shape"], attrs=dict(excitation="te0", tolerance=0.01)),
-                dict(name="T", op="result_power", refs=["solved"], attrs={}),
+                dict(name="T", op="power", refs=["solved"], attrs={}),
             ],
             outputs=["T"],
         ),
@@ -153,8 +167,8 @@ EXAMPLES = {
                 dict(name="enter", op="interface", refs=["a", "b"], attrs={}),
                 dict(name="middle", op="propagate", refs=["b", "gap"], attrs={}),
                 dict(name="leave", op="interface", refs=["b", "a"], attrs={}),
-                dict(name="half", op="star", refs=["enter", "middle"], attrs={}),
-                dict(name="whole", op="star", refs=["half", "leave"], attrs={}),
+                dict(name="half", op="cascade", refs=["enter", "middle"], attrs={}),
+                dict(name="whole", op="cascade", refs=["half", "leave"], attrs={}),
                 dict(name="open", op="ports", refs=["whole"], attrs={}),
                 dict(name="T", op="power", refs=["open"], attrs={}),
             ],
@@ -189,6 +203,7 @@ def _operations():
         "kinds": (kinds, "Kinds of value that connect blocks"),
         "examples": (lambda: EXAMPLES, "Working recipes with inputs"),
         "check": (check, "Check a recipe without running it"),
+        "pin": (pin, "Write every default into a recipe, to save with a design"),
         "run": (run, "Run a recipe with inputs"),
         "solve": (solve, "Solve plain device data directly"),
     }

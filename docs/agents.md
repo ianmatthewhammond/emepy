@@ -17,7 +17,8 @@ Without an argument it reads one request per line and answers each on one line. 
 |---|---|---|
 | `help`, `examples`, `kinds` | | What exists, and working recipes |
 | `blocks` | `accepts`, `produces` | Blocks with inputs, output, options and defaults |
-| `check` | `recipe` | The kind of every value, or the first problem. Runs no solver |
+| `check` | `recipe` | The kind of every value and any renamed blocks, or the first problem. Runs no solver |
+| `pin` | `recipe` | The same recipe with every default written out, so it keeps its meaning when defaults change |
 | `run` | `recipe`, `inputs` | Outputs, `verified`, `checks` and `warnings` |
 | `solve` | `device` and options of `Device.solve` | One result and `verified` |
 
@@ -26,6 +27,7 @@ Without an argument it reads one request per line and answers each on one line. 
 `verified` is true only if every solve in the recipe confirmed its own convergence. That includes solves inside sweeps.
 
 - `solve` and `solve_layout` check themselves. If they miss their tolerance, `verified` is false and `checks` names the node.
+- `solve` and `solve_layout` with `method="fd_modes"` estimate the light their few modes miss, but cannot confirm it. `verified` stays false and `ok` is at best null.
 - A solver assembled from modes and interfaces has no built-in convergence test, so its `ok` is null and `verified` is false. Repeat it with a finer basis or compare it with `solve`.
 - `ok` is false when a network creates power, which means the basis is too coarse.
 

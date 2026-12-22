@@ -102,3 +102,30 @@ def test_mcp_tools():
     payload = reply.structured_content
     payload = payload.get("result", payload)
     assert payload["ok"] and .98 < payload["answer"]["outputs"]["T"] < 1.002
+
+
+def test_the_approximate_method_is_never_verified():
+    """These 100 thin slices once gave 99.99% with verified true. The answer is near 96%."""
+    example = json.loads(json.dumps(EXAMPLES["taper"]))
+    nodes = example["recipe"]["nodes"]
+    nodes[2]["attrs"]["slices"] = 100
+    nodes[3]["attrs"] = dict(method="fd_modes", tolerance=.01)
+    answer = ask("run", recipe=example["recipe"], inputs=dict(wl=1.55, narrow=.5, wide=1., length=.5))
+    assert answer["verified"] is False and answer["checks"][0]["ok"] is False
+    assert any("uncertain" in w for w in answer["warnings"])
+    nodes[3]["attrs"]["tolerance"] = .5
+    answer = ask("run", recipe=example["recipe"], inputs=dict(wl=1.55, narrow=.5, wide=1., length=.5))
+    assert answer["verified"] is False and answer["checks"][0]["ok"] is None
+
+
+def test_pinned_recipes_and_named_ports():
+    recipe = json.loads(json.dumps(EXAMPLES["custom_solver"]["recipe"]))
+    recipe["nodes"][5]["op"] = "star"
+    recipe["outputs"] = ["open", "half"]
+    assert any("cascade" in w for w in ask("check", recipe=recipe)["warnings"])
+    pinned = ask("pin", recipe=recipe)
+    assert pinned["nodes"][5]["op"] == "cascade" and pinned["nodes"][0]["attrs"]["height"] == .22
+    inputs = EXAMPLES["custom_solver"]["inputs"]
+    old, new = (ask("run", recipe=r, inputs=inputs)["outputs"] for r in (recipe, pinned))
+    assert old == new and new["open"]["ports"][0] == "left@0"
+    assert len(new["half"]["s"]) == new["half"]["left"] + new["half"]["right"]
