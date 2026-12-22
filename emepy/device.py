@@ -263,12 +263,14 @@ class _Frame:
                       wavelength=self.device.wavelength, core=background, clad=background)
 
     def _absorber(self, box):
-        """Thickness per axis and strength. Bends send light sideways, which takes a stronger one."""
+        """Thickness per axis and strength.
+
+        A weaker one reflects light that a grating or a step radiates. Bends
+        send more of it sideways, so they get a thicker one if there is room.
+        """
         bent = [s for s in self.sections() if s.curvature]
-        if not bent:
-            return (0.5, 0.5), 1.0
         # The window has to end before the center of the tightest bend.
-        room = min(0.94 / abs(s.curvature) - abs(s.axis) - box[0] / 2 for s in bent)
+        room = min((0.94 / abs(s.curvature) - abs(s.axis) - box[0] / 2 for s in bent), default=0.0)
         return ((1.0, 0.5), 3.0) if room >= 1.0 else ((0.5, 0.5), 4.0)
 
 

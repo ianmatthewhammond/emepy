@@ -149,7 +149,16 @@ def _check_ports(value):
 
 
 def _from_data(cls):
-    return lambda value: cls(**value) if isinstance(value, dict) else value
+    def read(value):
+        if not isinstance(value, dict):
+            return value
+        try:
+            return cls(**value)
+        except TypeError as error:
+            # Python's own message names constructors that a recipe never sees.
+            raise ValueError(f"This is not the data of a {cls.__name__}. Read kinds() for its form") from error
+
+    return read
 
 
 for _name, _summary, _positive in (
