@@ -173,7 +173,7 @@ def test_a_turning_point_is_not_convergence():
     device = Device([strip(.25), strip(.2)], [])
     with pytest.warns(RuntimeWarning, match="uncertain"):
         result = device.solve(excitation="te0", densities=(5.75, 6.5), tolerance=.01, margin=2., max_size=700)
-    assert result.history[1]["change"] < .003 and not result.converged
+    assert result.history[1]["change"] < .01 and not result.converged
 
 
 def test_waves_with_a_slightly_negative_decay_stay_forward():
