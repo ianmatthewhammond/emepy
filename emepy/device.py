@@ -109,6 +109,8 @@ class Device:
         if ports and ({p.side for p in ports} != {"left", "right"} or len({p.name for p in ports}) != len(ports)):
             raise ValueError("Give uniquely named ports on both sides, or none")
         ports = tuple(sorted(ports, key=lambda p: p.side))
+        if any(s.curvature for s in (sections[0], sections[-1], *(p.section for p in ports))):
+            raise ValueError("Leads and ports must be straight. Put bent sections between them")
         if len({s.background for s in (*sections, *(p.section for p in ports))}) != 1:
             raise ValueError("All sections need the same background index")
         object.__setattr__(self, "sections", sections)
@@ -143,13 +145,22 @@ class Device:
         ports = [replace(p, section=p.section.shifted(dx, dy)) for p in self.ports]
         return moved, ports, (x1 - x0, y1 - y0)
 
-    def solve(self, method="vector", *, tolerance=0.005, **options):
+    def solve(self, method="vector", *, tolerance=0.005, port_modes=None, **options):
         """Solve for the scattering matrix between the two leads.
 
         "vector" matches complete full-vector fields and refines itself until
         the port powers settle. "fd_modes" uses a few finite difference modes. It
         is faster on wide sections, and approximates light those modes miss.
+
+        port_modes reports only the lowest modes of each lead, and judges
+        convergence by them. A higher mode close to cutoff can otherwise hold up
+        a result it has nothing to do with, above all in bends.
         """
+        if port_modes is not None:
+            if self.ports:
+                raise ValueError("The ports of this device already say how many modes to report")
+            ports = [Port(side, side, self.sections[i], port_modes) for side, i in (("left", 0), ("right", -1))]
+            self = replace(self, ports=ports)
         solvers = {"vector": _solve_vector, "fd_modes": _solve_modes}
         if method not in solvers:
             raise ValueError(f"Choose a method from {sorted(solvers)}")
@@ -200,8 +211,8 @@ def _reason(history):
 def _even(section, box):
     p = section.pixels(box)
     return tuple(
-        bool(np.allclose(e, -e[::-1], atol=1e-9) and np.allclose(m, m[::-1]))
-        for e, m in ((p.x_edges, p.epsilon), (p.y_edges, p.epsilon.T))
+        not (section.curvature and axis == "x") and bool(np.allclose(e, -e[::-1], atol=1e-9) and np.allclose(m, m[::-1]))
+        for axis, e, m in (("x", p.x_edges, p.epsilon), ("y", p.y_edges, p.epsilon.T))
     )
 
 
@@ -239,16 +250,26 @@ class _Frame:
     def model(self, density, excitation):
         from .vector import Vector
 
-        sections, box, padding = self.sections(), self.box, 0.5
+        sections, box = self.sections(), self.box
+        padding, stretch = self._absorber(box)
         even = (False, False)
         if excitation == "te0":
             drawn = {*sections, *(p.section for p in self.ports())}
             even = tuple(map(all, zip(*(_even(s, box) for s in drawn))))
-        top = [int(np.ceil(density * (b + 2 * padding))) for b in box]
+        top = [int(np.ceil(density * (b + 2 * pad))) for b, pad in zip(box, padding)]
         order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
         background = sections[0].background
-        return Vector(order=order, box=box, padding=padding, symmetry=even, height=self.core[1],
+        return Vector(order=order, box=box, padding=padding, stretch=stretch, symmetry=even, height=self.core[1],
                       wavelength=self.device.wavelength, core=background, clad=background)
+
+    def _absorber(self, box):
+        """Thickness per axis and strength. Bends send light sideways, which takes a stronger one."""
+        bent = [s for s in self.sections() if s.curvature]
+        if not bent:
+            return (0.5, 0.5), 1.0
+        # The window has to end before the center of the tightest bend.
+        room = min(0.94 / abs(s.curvature) - abs(s.axis) - box[0] / 2 for s in bent)
+        return ((1.0, 0.5), 3.0) if room >= 1.0 else ((0.5, 0.5), 4.0)
 
 
 def _vector_run(frame, model):
@@ -258,7 +279,9 @@ def _vector_run(frame, model):
         warnings.simplefilter("ignore", RuntimeWarning)
         solution = model.solve(sections, frame.device.lengths)
         ends = dict(left=solution.layers[0], right=solution.layers[-1])
-        solved = {p.section: model.modes(p.section) for p in ports}
+        # A lead with a single waveguide is its own port.
+        known = {sections[0]: solution.layers[0], sections[-1]: solution.layers[-1]}
+        solved = {p.section: known.get(p.section) or model.modes(p.section) for p in ports}
     counts = [end.count for end in ends.values()]
     k = 2 * np.pi / model.wavelength
 
@@ -345,6 +368,25 @@ def _mismatch(new, old):
     return min(1.0, float(np.sum(abs(loss(new) - loss(old)))))
 
 
+def _radiation(new, old, sections):
+    """Change in the loss of bends that the change in effective index implies.
+
+    Light tunnels out of a bend of radius R at a rate that goes as
+    exp(-2 R g³ / 3 b²), where b is the propagation constant and g the decay
+    outside the core. A small change in index can therefore matter a lot.
+    """
+    def exponent(layer, radius):
+        b = layer.beta[0].real
+        return 2 / 3 * radius * max(b**2 - layer.cutoff**2, 0.0) ** 1.5 / b**2
+
+    total = 0.0
+    for a, b, section, length in zip(new.layers[1:-1], old.layers[1:-1], sections[1:-1], new.lengths):
+        if section.curvature and a.count and b.count:
+            radius = 1 / abs(section.curvature)
+            total += 2 * a.beta[0].imag * length * abs(np.expm1(exponent(a, radius) - exponent(b, radius)))
+    return min(1.0, float(total))
+
+
 def _reach(solution):
     """Window margin that holds the field of the fundamental mode of both leads.
 
@@ -394,7 +436,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         note["mismatch"] = _mismatch(new.solution, old.solution)
         # Modes of neighboring ports overlap, so only the whole leads show gain.
         note["gain"] = max(0.0, float(np.linalg.norm(new.solution.s, 2) ** 2 - 1))
-        worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain"))
+        note["radiation"] = _radiation(new.solution, old.solution, device.sections)
+        worst = max(note[k] for k in ("change", "fringes", "mismatch", "gain", "radiation"))
         if worst <= tolerance and max(layer.count for layer in new.solution.layers) > 1:
             others = _other_beats(new.solution, old.solution)
             note["beating"] = max(_change(new.to_ports @ s @ new.to_ports.T, new.s) for s in others)
@@ -489,6 +532,8 @@ def _modes_once(device, spacing, num_modes, margin, closure, mode_buffer):
     from .scattering import traces
     from .tools import get_epsfunc
 
+    if any(s.curvature for s in device.sections):
+        raise ValueError('Bends need the "vector" method')
     sections, ports, core = device._centered()
     start = perf_counter()
     axes = []
