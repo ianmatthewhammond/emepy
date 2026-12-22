@@ -22,6 +22,8 @@ s_bend = Device([guide, guide.bent(1 / 5), guide.bent(-1 / 5), guide], [3.0, 3.0
 
 `curvature` is one over the radius, and positive toward +x. The radius and the length are those of the path through the middle of the core, or of the line `x = axis` if you set `axis`. Leads and ports are straight.
 
+For a bend drawn in gdsfactory see [Layouts](layout.md).
+
 ## How it works
 
 In coordinates that follow the curve, Maxwell's equations are those of a straight guide with changed materials. Transverse constants are multiplied by h and longitudinal ones divided by it, where h is the length along the curve relative to its axis. This is exact. Transverse fields keep their meaning, so straight and bent sections join like any others. Loss comes from light that reaches the absorber, and from the mismatch where the curvature jumps.

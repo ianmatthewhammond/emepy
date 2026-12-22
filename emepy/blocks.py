@@ -274,14 +274,14 @@ def _check_layout(value):
     _instance(Layout)(value)
 
 
-def _component(wavelength, *, component, settings=None, indices=None, port_modes=1):
+def _component(wavelength, *, component, settings=None, indices=None, port_modes=1, path=None):
     import gdsfactory as gf
     from .layout import from_component
 
     if component not in gf.get_active_pdk().cells:
         raise ValueError(f"The active PDK has no component named {component!r}")
     drawn = gf.get_component(component, settings=settings or {})
-    return from_component(drawn, wavelength=wavelength, indices=indices, port_modes=port_modes)
+    return from_component(drawn, wavelength=wavelength, indices=indices, port_modes=port_modes, path=path)
 
 
 def _slice(layout, *, slice_length=0.5):
@@ -439,10 +439,12 @@ for _name, _op in {
                         "num_modes": "Modes per section. Only for method fd_modes"},
                        choices={"method": ("vector", "fd_modes"), "excitation": ("all", "te0")}),
     "component": Operation(("wavelength",), "layout", _component,
-                           "Read a component of the active gdsfactory PDK. Its ports must face west or east.",
+                           "Read a component of the active gdsfactory PDK. Its ports face west or east, or it is a "
+                           "single waveguide with bends.",
                            {"component": "Name in the PDK, such as mmi1x2", "settings": "Component parameters",
                             "indices": "Index of each material name. Default from the PDK",
-                            "port_modes": "Modes reported for each port"}),
+                            "port_modes": "Modes reported for each port",
+                            "path": "Points along the middle of a bend, from port to port. Default read from the outline"}),
     "slice_layout": Operation(("layout",), "device", _slice, "Cut a layout into uniform sections.",
                               {"slice_length": "Longest slice in µm"}),
     "solve_layout": Operation(("layout",), "result", _solve_layout,
