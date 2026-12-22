@@ -48,7 +48,7 @@ Both are passive for the idealized modes that the solver fits to the sampled fie
 
 ### How far to trust a result
 
-`missing_light` estimates, for light entering in each port, the power fraction that leaves the retained modes. At every junction it takes the part of the field that the next modes cannot reproduce. It adds these parts as fields along the device, each with the phase of light at grazing angle in the cladding. They add up in a steep section and cancel in a gradual one. A warning is raised above `tolerance`, 0.01 by default.
+`missing_light` estimates, for light entering in each port, the power fraction that leaves the retained modes. At every junction it takes the part of the field that the next modes cannot reproduce. It adds these parts as fields along the device, each with the phase of light at grazing angle in the cladding. They add up in a steep section and cancel in a gradual one. A second sum over plane waves in every direction catches gratings that radiate at an angle. The larger of the two counts. A warning is raised above `tolerance`, 0.01 by default.
 
 `method_difference` is the largest difference in port power between the two methods. **It is not a convergence test.** Thinner slices make each junction weaker, so the two methods approach each other even when both are wrong:
 
@@ -59,7 +59,17 @@ Both are passive for the idealized modes that the solver fits to the sampled fie
 | 2 µm long, 40 slices | 0.002 | 0.002 | 0.044 |
 | 10 µm long, 80 slices | 0.000 | 0.000 | 0.004 |
 
-`missing_light` is an estimate and not a bound. It ignores reflections, usually overstates the error, and does not see errors in the effective index, which shift the stop band of a grating. For a firm answer raise `num_modes` until powers settle, or use a full-vector solver.
+For gratings, 0.22 µm thick with one mode, compared with the full-vector solver:
+
+| Widths, period and count | True loss | `missing_light` |
+|---|---:|---:|
+| 0.49 and 0.51 µm, 0.5 µm, 100 periods | 0.06 | 0.064 |
+| 0.49 and 0.51 µm, 0.5 µm, 300 periods | 0.17 | 0.196 |
+| 0.46 and 0.54 µm, 0.5 µm, 20 periods | 0.19 | 0.185 |
+| 0.46 and 0.54 µm, 0.5 µm, 60 periods | 0.47 | 0.453 |
+| 0.46 and 0.54 µm, 0.6 µm, 20 periods | 0.10 | 0.190 |
+
+`missing_light` is an estimate and not a bound. It ignores reflections, usually overstates the error of tapers and steps, was tuned on such gratings and can be off by a factor of three there, and does not see errors in the effective index, which shift the stop band of a grating. For a firm answer raise `num_modes` until powers settle, or use a full-vector solver.
 
 Transmission of the fundamental mode at 1.55 µm for a 0.22 µm thick strip with indices 3.48 and 1.44, one retained mode:
 
