@@ -270,37 +270,34 @@ class _Frame:
         everywhere, as in a coupler with S-bends, those of the leads stay and
         those that much of the length has. Phases build up there.
         """
-        from .vector import WALL_REACH
-
         sections = self.sections()
         most = max(self.device.lengths, default=0.0) or 1.0
-        lengths = [(sections[0], most), *zip(sections[1:-1], self.device.lengths), (sections[-1], most)]
+        weights = [most, *self.device.lengths, most]
         out = []
         for name, size, core in zip("xy", box, self.core):
-            weight, ends = {}, set()
-            for i, (section, length) in enumerate(lengths):
-                walls = {round(v, 6) for b in section.blocks for v in getattr(b, name)
-                         if v is not None and abs(v) < size / 2 - 1e-6}
-                ends |= walls if i in (0, len(lengths) - 1) else set()
-                for v in walls:
-                    weight[v] = weight.get(v, 0.0) + length + 1e-6
-            found = np.array(sorted(weight))
-            # Keep the symmetry of the device, even if the solver does not use it. A drawing
-            # grid can shift it by a nanometer or two.
-            mirrored = len(found) and max(np.min(abs(found + v)) for v in found) < 2e-3
-            groups = []
-            for v in sorted(found, key=abs) if mirrored else found:
-                place = abs(v) if mirrored else v
-                if groups and place - groups[-1][0][0] <= 2 * WALL_REACH:
-                    groups[-1].append((place, weight[v], v in ends))
-                else:
-                    groups.append([(place, weight[v], v in ends)])
-            if 2 * WALL_REACH * len(groups) * (1 + bool(mirrored)) > core / 2:
+            groups, mirrored = _groups(sections, weights, name, size, {0, len(sections) - 1})
+            if _crowded(groups, mirrored, core):
                 total = [sum(w for _, w, _ in g) for g in groups]
                 groups = [g for g, w in zip(groups, total) if w >= 0.2 * max(total) or any(end for *_, end in g)]
-            middle = {round(float(sum(v * w for v, w, _ in g) / sum(w for _, w, _ in g)), 9) for g in groups}
-            out.append(tuple(sorted(middle | {-v for v in middle} if mirrored else middle)))
+            out.append(_middles(groups, mirrored))
         return tuple(out)
+
+    def follow(self, model):
+        """A model for each section with walls where that section and its neighbors have them.
+
+        One model serves all sections if its walls already fit them.
+        """
+        sections, walls = self.sections(), []
+        for name, size, core, shared in zip("xy", model.box, self.core, model.walls):
+            groups, mirrored = _groups(sections, [1.0] * len(sections), name, size)
+            if not _crowded(groups, mirrored, core):
+                walls.append([shared] * len(sections))
+                continue
+            near = [range(max(0, i - 1), min(len(sections), i + 2)) for i in range(len(sections))]
+            walls.append([_middles(*_groups([sections[j] for j in js], [1.0 if j == i else 1e-3 for j in js], name, size))
+                          for i, js in enumerate(near)])
+        models = {pair: replace(model, walls=pair) for pair in {*zip(*walls)}}
+        return [models[pair] for pair in zip(*walls)]
 
     def _absorber(self, box):
         """Thickness per axis and strength.
@@ -314,16 +311,76 @@ class _Frame:
         return ((1.0, 0.5), 3.0) if room >= 1.0 else ((0.5, 0.5), 4.0)
 
 
-def _vector_run(frame, model, *, waves=False):
-    """Solve at one resolution. to_ports maps lead modes to the reported ports."""
+def _groups(sections, weights, name, size, ends=()):
+    """Walls on one axis as groups of (place, weight, belongs to an end), and whether they are symmetric."""
+    from .vector import WALL_REACH
+
+    weight, marked = {}, set()
+    for i, (section, length) in enumerate(zip(sections, weights)):
+        walls = {round(v, 6) for b in section.blocks for v in getattr(b, name)
+                 if v is not None and abs(v) < size / 2 - 1e-6}
+        marked |= walls if i in ends else set()
+        for v in walls:
+            weight[v] = weight.get(v, 0.0) + length + 1e-6
+    found = np.array(sorted(weight))
+    # Keep the symmetry of the device, even if the solver does not use it. A drawing
+    # grid can shift it by a nanometer or two.
+    mirrored = bool(len(found)) and max(np.min(abs(found + v)) for v in found) < 2e-3
+    groups = []
+    for v in sorted(found, key=abs) if mirrored else found:
+        place = abs(v) if mirrored else v
+        if groups and place - groups[-1][0][0] <= 2 * WALL_REACH:
+            groups[-1].append((place, weight[v], v in marked))
+        else:
+            groups.append([(place, weight[v], v in marked)])
+    return groups, mirrored
+
+
+def _crowded(groups, mirrored, core):
+    from .vector import WALL_REACH
+
+    return 2 * WALL_REACH * len(groups) * (1 + mirrored) > core / 2
+
+
+def _middles(groups, mirrored):
+    middle = {round(float(sum(v * w for v, w, _ in g) / sum(w for _, w, _ in g)), 9) for g in groups}
+    return tuple(sorted(middle | {-v for v in middle} if mirrored else middle))
+
+
+def _solve_each(models, sections, lengths):
+    """Like Vector.solve, with a basis for each section."""
+    from .periodic import scatter
+
+    known = {}
+    for pair in zip(models, sections):
+        if pair not in known:
+            known[pair] = pair[0].modes(pair[1])
+    layers = [known[pair] for pair in zip(models, sections)]
+    if not layers[0].count or not layers[-1].count:
+        raise ValueError("Missing guided lead. Refine the basis or expand the domain")
+    solution = scatter(layers, lengths)
+    models[0]._check(solution.s, layers[0], layers[-1])
+    return solution
+
+
+def _vector_run(frame, model, *, waves=False, follow=False):
+    """Solve at one resolution. to_ports maps lead modes to the reported ports.
+
+    follow=True lets the walls of the basis move with those of the sections.
+    """
     sections, ports = frame.sections(), frame.ports()
+    models = frame.follow(model) if follow else [model] * len(sections)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        solution = model.solve(sections, frame.device.lengths, waves=waves)
+        if all(m is models[0] for m in models):
+            model = models[0]
+            solution = model.solve(sections, frame.device.lengths, waves=waves)
+        else:
+            solution = _solve_each(models, sections, frame.device.lengths)
         ends = dict(left=solution.layers[0], right=solution.layers[-1])
         # A lead with a single waveguide is its own port.
         known = {sections[0]: solution.layers[0], sections[-1]: solution.layers[-1]}
-        solved = {p.section: known.get(p.section) or model.modes(p.section) for p in ports}
+        solved = {p.section: known.get(p.section) or ends[p.side].model.modes(p.section) for p in ports}
     counts = [end.count for end in ends.values()]
     k = 2 * np.pi / model.wavelength
 
@@ -351,6 +408,7 @@ def _fringes(new, old):
     between the runs, and returns the largest difference in reflected power.
     """
     layers, lengths = new.layers, np.r_[0.0, new.lengths]
+    joined = [(a, b if a.model == b.model else a.model.express(b)) for a, b in zip(layers, layers[1:])]
     total = np.sum(lengths)
     worst = 0.0
     if not total:
@@ -358,8 +416,7 @@ def _fringes(new, old):
     for m in range(min(min(b.count for b in layers), min(b.count for b in old.layers))):
         beta = np.array([b.beta[m].real for b in layers[:-1]])
         shift = np.max(abs(beta - [b.beta[m].real for b in old.layers[:-1]]))
-        steps = [(a.e[:, m] @ b.h[:, m] - b.e[:, m] @ a.h[:, m]) / 2 if a is not b else 0.0
-                 for a, b in zip(layers, layers[1:])]
+        steps = [(a.e[:, m] @ b.h[:, m] - b.e[:, m] @ a.h[:, m]) / 2 if a is not b else 0.0 for a, b in joined]
         at = np.cumsum(lengths)
         shifts = np.linspace(-shift, shift, 2 * int(np.ceil(8 * shift * total / np.pi)) + 1)
         phase = np.exp(2j * np.cumsum(beta * lengths))
@@ -468,7 +525,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         if size > max_size:
             return None
         start = perf_counter()
-        solved = _vector_run(frame, model)
+        solved = _vector_run(frame, model, follow=True)
         history.append(dict(density=density, margin=margin, size=size))
         if device.ports:
             history[-1]["port_overlap_error"] = solved.missing

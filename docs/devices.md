@@ -77,7 +77,7 @@ The grating of the [EMEPy paper](https://doi.org/10.1364/OL.443664) shows the ef
 | 434 | 0.26 | 0.46 |
 | 1173 | 0.43 | |
 
-Tapers gain less, because their walls are spread over a range.
+If the walls of the sections are spread over a wide range, as in tapers and S-bends, each section gets its own basis with walls where that section has them. Fields pass from one basis to the next at each junction without losing power.
 
 ## Using the solver directly
 

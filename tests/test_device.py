@@ -85,7 +85,9 @@ def test_ports_json_and_methods():
         modes = device.solve("fd_modes", spacing=.05)
     assert modes.ports == ("left@0", "right@0") and not modes.converged
     assert abs(modes.power() - vector.power()) < modes.uncertainty
-    assert vector.neff[0] == pytest.approx(modes.neff[0], abs=.03)
+    # The coarse finite differences are 0.036 low. MPB gives 2.448 for this guide.
+    assert vector.neff[0] == pytest.approx(2.448, abs=.002)
+    assert modes.neff[0] == pytest.approx(2.448, abs=.05)
     json.dumps(vector.data(), allow_nan=False)
 
 
@@ -293,3 +295,24 @@ def test_radiated_light_does_not_come_back():
     device = Device([bar(1.0555)] + [bar(1.1822), bar(1.0555)] * 24 + [bar(1.0555)], [.2867] * 48)
     powers = [device.solve(excitation="te0", densities=(5,), margin=m).power() for m in (.5, .75, 1.)]
     assert max(powers) - min(powers) < .0025
+
+
+def test_walls_follow_guides_that_move():
+    """Two S-bends with a 236 nm gap between them. MPB gives an index difference of 0.0149 at the gap."""
+    from emepy.device import _Frame
+
+    def pair(center):
+        return CrossSection([Block((x - .25, x + .25), (-.11, .11), 3.4757) for x in (-center, center)], 1.444)
+
+    centers = .368 + 1.6 * np.linspace(0, 1, 12)[::-1] ** 2
+    device = Device([pair(v) for v in (*centers, .368, *centers[::-1])], [.25] * 11 + [10.] + [.25] * 11)
+    frame = _Frame.around(device, .5)
+    even = frame.model(5, "te0")
+    shared = replace(even, order=(2 * even.order[0], even.order[1]), symmetry=(False, True))
+    models = frame.follow(shared)
+    assert len(set(models)) > 5
+    beta = models[12].modes(frame.sections()[12]).beta[:2].real
+    assert (beta[0] - beta[1]) * 1.55 / (2 * np.pi) == pytest.approx(.0149, abs=.0005)
+    # A grating keeps one basis, so that its cells still repeat.
+    grating = _Frame.around(Device([strip(.46), *[strip(.54), strip(.46)] * 9], [.16] * 17), .5)
+    assert len(set(grating.follow(grating.model(5, "te0")))) == 1

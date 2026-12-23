@@ -3,7 +3,9 @@
 from dataclasses import replace
 import numpy as np
 import pytest
-from emepy.spectral import Strip, sensitivity
+from emepy import Block, CrossSection
+from emepy.periodic import scatter
+from emepy.spectral import Strip, cascade, sensitivity
 from emepy.vector import PixelSection, Rectangle, Vector
 
 pytestmark = pytest.mark.fast
@@ -230,3 +232,29 @@ def test_tied_wall_derivatives_differ():
 
     for h in (1e-5, 1e-7):
         assert np.linalg.norm((q(h) + q(-h) - 2 * q(0)) / h) > 1e-3
+
+
+def pair(center, width=.5):
+    return CrossSection([Block((x - width / 2, x + width / 2), (-.11, .11), 3.4757) for x in (-center, center)], 1.444)
+
+
+def test_junction_between_two_bases_of_one_guide():
+    guide = CrossSection.strip(.5, core=3.48, clad=1.44)
+    shared = dict(order=(20, 9), box=(1.5, 1.2), stretch=4., symmetry=(False, True), core=1.44, clad=1.44)
+    a = Vector(walls=((-.25, .25), (-.11, .11)), **shared).modes(guide)
+    b = Vector(walls=((-.35, -.25, .25, .35), (-.11, .11)), **shared).modes(guide)
+    there, back = scatter([a, b], []).s, scatter([b, a], []).s
+    assert abs(there[a.count, 0]) ** 2 == pytest.approx(1, abs=1e-4)
+    assert abs(there[0, 0]) ** 2 < 1e-6
+    np.testing.assert_allclose(there, there.T, atol=1e-12)
+    np.testing.assert_allclose(abs(back[b.count, 0]), abs(there[0, a.count]), atol=1e-3)
+
+
+def test_mirror_symmetries_are_solved_apart():
+    model = Vector((14, 8), (3., 1.2), symmetry=False, stretch=4., core=1.444, clad=1.444)
+    layers = [model.modes(pair(v)) for v in (.65, .6, .65)]
+    assert len(set(layers[0].rows)) == 4
+    np.testing.assert_allclose(scatter(layers, [.7]).s, cascade(layers, [.7]).s, atol=1e-11)
+    # One section without the symmetry is enough to mix them.
+    layers[1] = model.modes(CrossSection.strip(.6, x=.2, core=3.4757, clad=1.444))
+    np.testing.assert_allclose(scatter(layers, [.7]).s, cascade(layers, [.7]).s, atol=1e-11)
