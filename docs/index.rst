@@ -15,6 +15,7 @@ Table of Contents
    gradients
    agents
    numerics
+   benchmarks
    examples
    library
 
