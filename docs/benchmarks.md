@@ -53,7 +53,7 @@ Power that crosses in whole couplers, `coupler(gap=0.236, dy=5, dx=10)` with its
 | 10 µm | 0.161 | 0.135 | 0.141 |
 | 20 µm | 0.434 | 0.396 | 0.401 |
 
-These use slices of 0.25 µm. Slices of 0.5 µm scatter most of the light in the S-bends, which `solve` notices. A coupler like this still takes from minutes to hours.
+These use slices of 0.25 µm. Slices of 0.5 µm scatter most of the light in the S-bends, which `solve` notices. Left to refine itself with `tolerance=0.03`, the 10 µm coupler converges to 0.147 with an uncertainty of 0.026. That took 98 minutes on a busy 2009 Mac Pro.
 
 ## Bends
 
