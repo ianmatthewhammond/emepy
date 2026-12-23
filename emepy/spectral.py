@@ -192,8 +192,17 @@ def _coupled_interface(l, r):
     return solve(lhs, rhs) * scale / scale[:, None]
 
 
+def aligned(l, r):
+    """The layer r in the basis of l, if they differ only in where they gather it."""
+    a, b = getattr(l, "model", None), getattr(r, "model", None)
+    if a is None or b is None or a == b or l.trace_space[:-1] != r.trace_space[:-1]:
+        return r
+    return a.express(r)
+
+
 def interface(l, r):
     """Simultaneous continuity of both tangential traces, all retained channels."""
+    r = aligned(l, r)
     validate_space(l, r)
     # a_l+b_l = C (b_r+a_r), a_l-b_l = D (b_r-a_r). Avoid cancellation
     # if one of the separate inversions magnifies the traces excessively.

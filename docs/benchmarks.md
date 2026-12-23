@@ -44,7 +44,16 @@ The difference between the effective indices of the two supermodes sets how fast
 
 The FDTD value is the slope over four lengths in [gdsfactory's stored simulations](https://github.com/gdsfactory/gdsfactory-test-data).
 
-A whole coupler with S-bends needs a window 7 µm wide. With up to 800 functions its powers still moved by more than 0.2 from one resolution to the next. Solve the straight part as `coupler_straight`, or allow for long runs.
+Power that crosses in whole couplers, `coupler(gap=0.236, dy=5, dx=10)` with its S-bends:
+
+| Length | EMEPy, 462 functions | EMEPy, 792 functions | Lumerical FDTD |
+|---:|---:|---:|---:|
+| 0 | 0.011 | 0.005 | 0.007 |
+| 5 µm | 0.066 | 0.050 | 0.054 |
+| 10 µm | 0.161 | 0.135 | 0.141 |
+| 20 µm | 0.434 | 0.396 | 0.401 |
+
+These use slices of 0.25 µm. Slices of 0.5 µm scatter most of the light in the S-bends, which `solve` notices. Left to refine itself with `tolerance=0.03`, the 10 µm coupler converges to 0.147 with an uncertainty of 0.026. That took 98 minutes on a busy 2009 Mac Pro.
 
 ## Bends
 

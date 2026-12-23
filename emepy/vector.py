@@ -43,6 +43,8 @@ class _Basis:
     raw_beta: np.ndarray  # eigenvalues before the guided part is made real
     cutoff: float  # light with a lower propagation constant escapes sideways
     leaky: bool = False  # bends radiate, so their guided modes do decay
+    rows: np.ndarray | None = None  # which mirror symmetry each trace row and each mode belongs to
+    columns: np.ndarray | None = None
 
     @property
     def decay(self):
@@ -133,6 +135,15 @@ class _Axis:
             return np.ones(np.shape(x))
         (lo, hi), _ = self._raw(np.array([-self.full / 2, self.full / 2]))
         return self._raw(x)[1] * self.full / (hi - lo)
+
+    def merged(self, other):
+        """Points and weights over the whole axis that suit the waves of both."""
+        half = self.full / 2
+        near = (np.r_[self.walls, other.walls][:, None] + WALL_REACH * np.array([-3, -1, 0, 1, 3])).ravel()
+        cuts = np.unique(np.r_[-half, near[abs(near) < half], half])
+        pieces = [max((a.nodes(lo, hi) for a in (self, other)), key=lambda piece: len(piece[0]))
+                  for lo, hi in zip(cuts, cuts[1:])]
+        return tuple(np.concatenate(v) for v in zip(*pieces))
 
     def nodes(self, a, b):
         """Points and weights that integrate products of two waves from a to b."""
@@ -394,7 +405,7 @@ class Vector:
         """Find outgoing modes. Exterior ports are guided modes only."""
         leaky = bool(getattr(section, "curvature", 0.0))
         p, q = self.operators(section)
-        eigvals, e = eig(p @ q)
+        eigvals, e, rows, columns = self._eigen(p, q)
         beta = np.sqrt(eigvals.astype(complex))
         k0 = 2 * np.pi / self.wavelength
         if np.min(abs(beta)) < 1.0e-6 * k0:
@@ -409,7 +420,7 @@ class Vector:
         # decay. Only turn around waves that really decay backward.
         beta[(beta.real + beta.imag < 0) & ~guided] *= -1
         sort = np.lexsort((-beta.real, ~guided))
-        e, beta = e[:, sort], beta[sort]
+        e, beta, columns = e[:, sort], beta[sort], columns[sort]
         h = (q @ e) / beta
         n = int(guided.sum())
         # Exterior repeated eigenvalues require a reciprocal orthonormal
@@ -446,7 +457,71 @@ class Vector:
             beta = beta.real + 1j * np.maximum(beta.imag, 0)
         if not leaky and isinstance(section, CrossSection):
             self._straight_modes[section] = raw[:n], e[:, :n], h[:, :n]
-        return _Basis(beta, e, h, n, self, raw, cutoff, leaky)
+        return _Basis(beta, e, h, n, self, raw, cutoff, leaky, rows, columns)
+
+    def _eigen(self, p, q):
+        """Eigenvalues and vectors of PQ, one parity at a time where a mirror plane separates them.
+
+        The last two results tell the parity of each row and each vector.
+        """
+        x, y = self._axes
+        waves = [np.rint(a.k * a.full / np.pi).astype(int) for a in (x, y)]
+        # Ex and Hy are cosines in x and sines in y. Ey and Hx are the reverse.
+        rows = [np.meshgrid(waves[0], waves[1][y.nonzero], indexing="ij"),
+                np.meshgrid(waves[0][x.nonzero], waves[1], indexing="ij")]
+        parts = [np.arange(len(p))]
+        for axis in (0, 1):
+            odd = np.concatenate([number[axis].ravel() for number in rows]) % 2 == 1
+            if self.symmetry[axis]:
+                continue
+            mixed = max(np.max(abs(m[np.ix_(a, b)])) / np.max(abs(m)) for m in (p, q) for a, b in ((odd, ~odd), (~odd, odd)))
+            if mixed < 1e-10:
+                parts = [part[odd[part] == side] for part in parts for side in (False, True)]
+        if len(parts) == 1:
+            return *eig(p @ q), np.zeros(len(p), int), np.zeros(len(p), int)
+        values, vectors = np.empty(len(p), complex), np.zeros(p.shape, complex)
+        start, rows, columns = 0, np.empty(len(p), int), np.empty(len(p), int)
+        for number, part in enumerate(parts):
+            block = np.ix_(part, part)
+            stop = start + len(part)
+            values[start:stop], vectors[part, start:stop] = eig(p[block] @ q[block])
+            rows[part], columns[start:stop] = number, number
+            start = stop
+        return values, vectors, rows, columns
+
+    def express(self, layer):
+        """The fields of a layer solved with other walls, in the basis of this one.
+
+        The two bases describe the same fields, up to what neither resolves.
+        Power and reciprocity survive exactly, because magnetic fields change
+        with the inverse transpose of what changes electric fields.
+        """
+        def between(a, b, sine, along):
+            # Fields along the axis scale with the map. The others do not.
+            x, w = a.merged(b)
+            u, v = a.values(x, sine), b.values(x, sine)
+            return (u * (w * (b if along else a).density(x))) @ v.T
+
+        other, (x, y) = layer.model, self._axes
+        ox, oy = other._axes
+        blocks = []
+        for sine_x, sine_y in ((False, True), (True, False)):
+            maps = [np.eye(len(a.k) if not sine else sum(a.nonzero)) if a.walls.tolist() == b.walls.tolist()
+                    else between(a, b, sine, not sine) for a, b, sine in ((x, ox, sine_x), (y, oy, sine_y))]
+            blocks.append(maps)
+        split = len(blocks[0][0]) * len(blocks[0][1])
+
+        def apply(fields, inverse):
+            out = []
+            for part, (mx, my) in zip((fields[:split], fields[split:]), blocks):
+                if inverse:
+                    mx, my = (np.linalg.inv(m).T for m in (mx, my))
+                grid = part.reshape(len(mx), len(my), -1)
+                out.append(np.einsum("ab,bcm->acm", mx, np.einsum("cd,bdm->bcm", my, grid, optimize=True),
+                                     optimize=True).reshape(part.shape))
+            return np.vstack(out)
+
+        return replace(layer, e=apply(layer.e, False), h=apply(layer.h, True), model=self)
 
     @cached_property
     def _straight_modes(self):
@@ -669,12 +744,12 @@ class Vector:
     def _power_report(self, s, left, right):
         from scipy.linalg import eigvalsh
 
-        wx, wy = self._aperture
-        w = block_diag(wx, wy)
-
         def lead(layer):
-            if getattr(layer, "model", None) is not self:
+            model = getattr(layer, "model", None)
+            if not isinstance(model, Vector) or replace(model, walls=self.walls) != self:
                 raise ValueError("Expected a solution from this Vector instance")
+            wx, wy = model._aperture
+            w = block_diag(wx, wy)
             e, h = layer.e[:, : layer.count], layer.h[:, : layer.count]
             norm = np.real(np.sum(e.conj() * (w @ e), axis=0))
             ex = e[: len(wx)]

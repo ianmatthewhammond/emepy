@@ -1,11 +1,12 @@
 """Repeated cells: fast scattering by doubling, and Bloch modes."""
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 from scipy.linalg import eig, solve
 
-from .spectral import Solution, interface
+from .spectral import Solution, aligned, interface
 
 
 def _split(s, n):
@@ -74,6 +75,38 @@ def scatter(layers, lengths):
         raise ValueError("All layers must share one complete transverse basis")
     # One block is an interface and the uniform section after it.
     keys = [(id(a), id(b), v) for a, b, v in zip(layers, layers[1:], (*lengths, 0.0))]
+    runs = _runs(keys)
+    s = np.zeros((na + nb, na + nb), complex)
+    for parity in _parities(layers):
+        # Mirror symmetries that all layers share never mix, so take them one at a time.
+        a, b = (np.flatnonzero(_modes(layer, parity) < layer.count) for layer in (layers[0], layers[-1]))
+        if len(a) + len(b):
+            ports = np.r_[_modes(layers[0], parity)[a], na + _modes(layers[-1], parity)[b]]
+            s[np.ix_(ports, ports)] = _scatter(layers, keys, runs, parity, len(a), len(b))
+    return Solution(s, layers, lengths, None)
+
+
+def _parities(layers):
+    rows = getattr(layers[0], "rows", None)
+    if rows is None or any(getattr(b, "rows", None) is None or not np.array_equal(b.rows, rows) for b in layers):
+        return [None]
+    return range(int(rows.max()) + 1)
+
+
+def _modes(layer, parity):
+    return np.arange(len(layer.beta)) if parity is None else np.flatnonzero(layer.columns == parity)
+
+
+def _part(layer, parity):
+    if parity is None:
+        return layer
+    pick = np.ix_(layer.rows == parity, _modes(layer, parity))
+    return SimpleNamespace(e=layer.e[pick], h=layer.h[pick])
+
+
+def _scatter(layers, keys, runs, parity, na, nb):
+    """The part of scatter that has one mirror symmetry."""
+    n = len(_modes(layers[0], parity))
     kept = {}
 
     def block(i):
@@ -88,14 +121,14 @@ def scatter(layers, lengths):
             else:
                 if len(kept) > 8:
                     kept.pop(next(iter(kept)))
-                s = kept[id(a), id(b)] = interface(a, b)
-        phase = np.r_[np.ones(n), np.exp(1j * b.beta * length)]
+                s = kept[id(a), id(b)] = interface(_part(a, parity), _part(aligned(a, b), parity))
+        phase = np.r_[np.ones(n), np.exp(1j * b.beta[_modes(b, parity)] * length)]
         return s * phase[:, None] * phase
 
     # Going left, keep how the part on the right answers: its reflection, what
     # it sends left and right for light from the right port, and what it passes.
     reflect, left, passed, right = np.zeros((n, n), complex), np.eye(n, nb, dtype=complex), np.eye(nb, n, dtype=complex), 0.0
-    for start, period, count in reversed(_runs(keys)):
+    for start, period, count in reversed(runs):
         element = block(start)
         for j in range(1, period):
             element = _join(element, block(start + j))
@@ -106,8 +139,7 @@ def scatter(layers, lengths):
         passed = passed @ through
         left = b @ (left + reflect @ turned)
         reflect = a + b @ reflect @ through
-    s = np.block([[reflect[:na, :na], left[:na]], [passed[:, :na], right]])
-    return Solution(s, layers, lengths, None)
+    return np.block([[reflect[:na, :na], left[:na]], [passed[:, :na], right]])
 
 
 @dataclass(frozen=True)
