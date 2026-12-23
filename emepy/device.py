@@ -260,7 +260,47 @@ class _Frame:
         order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
         background = sections[0].background
         return Vector(order=order, box=box, padding=padding, stretch=stretch, symmetry=even, height=self.core[1],
-                      wavelength=self.device.wavelength, core=background, clad=background)
+                      wavelength=self.device.wavelength, core=background, clad=background,
+                      walls=self._walls(box))
+
+    def _walls(self, box):
+        """Places on both axes where the sections have walls, one for each group closer than the basis can tell.
+
+        The basis can only gather in a few places. If the walls are nearly
+        everywhere, as in a coupler with S-bends, those of the leads stay and
+        those that much of the length has. Phases build up there.
+        """
+        from .vector import WALL_REACH
+
+        sections = self.sections()
+        most = max(self.device.lengths, default=0.0) or 1.0
+        lengths = [(sections[0], most), *zip(sections[1:-1], self.device.lengths), (sections[-1], most)]
+        out = []
+        for name, size, core in zip("xy", box, self.core):
+            weight, ends = {}, set()
+            for i, (section, length) in enumerate(lengths):
+                walls = {round(v, 6) for b in section.blocks for v in getattr(b, name)
+                         if v is not None and abs(v) < size / 2 - 1e-6}
+                ends |= walls if i in (0, len(lengths) - 1) else set()
+                for v in walls:
+                    weight[v] = weight.get(v, 0.0) + length + 1e-6
+            found = np.array(sorted(weight))
+            # Keep the symmetry of the device, even if the solver does not use it. A drawing
+            # grid can shift it by a nanometer or two.
+            mirrored = len(found) and max(np.min(abs(found + v)) for v in found) < 2e-3
+            groups = []
+            for v in sorted(found, key=abs) if mirrored else found:
+                place = abs(v) if mirrored else v
+                if groups and place - groups[-1][0][0] <= 2 * WALL_REACH:
+                    groups[-1].append((place, weight[v], v in ends))
+                else:
+                    groups.append([(place, weight[v], v in ends)])
+            if 2 * WALL_REACH * len(groups) * (1 + bool(mirrored)) > core / 2:
+                total = [sum(w for _, w, _ in g) for g in groups]
+                groups = [g for g, w in zip(groups, total) if w >= 0.2 * max(total) or any(end for *_, end in g)]
+            middle = {round(float(sum(v * w for v, w, _ in g) / sum(w for _, w, _ in g)), 9) for g in groups}
+            out.append(tuple(sorted(middle | {-v for v in middle} if mirrored else middle)))
+        return tuple(out)
 
     def _absorber(self, box):
         """Thickness per axis and strength.

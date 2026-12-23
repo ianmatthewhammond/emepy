@@ -7,7 +7,7 @@ terminate the complex stretched layers. See docs/vector.md.
 
 import warnings
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cached_property, lru_cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -53,7 +53,7 @@ class _Basis:
     @property
     def trace_space(self):
         m = self.model
-        return ("vector", m.order, m.box, m.symmetry, m.wavelength, m.padding, m.stretch)
+        return ("vector", m.order, m.box, m.symmetry, m.wavelength, m.padding, m.stretch, m.walls)
 
 
 def slab_index(edges, epsilon, wavelength, points=1200, reach=2.0):
@@ -72,8 +72,23 @@ def slab_index(edges, epsilon, wavelength, points=1200, reach=2.0):
     return float(max(lowest, np.sqrt(max(top, 0.0)) / k))
 
 
+GATHER = 3.0  # how much faster the even coordinate runs at a wall
+WALL_REACH = 0.05  # µm around a wall
+_gauss = lru_cache(maxsize=None)(np.polynomial.legendre.leggauss)
+
+
 class _Axis:
-    def __init__(self, indices, span, padding, stretch):
+    """Cosines and sines on one axis, optionally packed more densely around some points.
+
+    Fields jump or peak at the walls of a guide, and even waves need many
+    harmonics for that. With walls, the waves are even in a coordinate u(x) that
+    runs GATHER times faster at each wall. The integrals over x stay what they
+    are, because the factor from Maxwell's equations and the one from the
+    integration variable cancel. Fields in the basis are then those along u.
+    """
+
+    def __init__(self, indices, span, padding, stretch, walls=()):
+        self.walls = np.asarray(walls, float)
         self.span, self.padding, self.stretch = span, padding, stretch
         self.full = span + 2 * padding
         self.k = np.pi * indices / self.full
@@ -84,15 +99,14 @@ class _Axis:
         self.mass, self.sides = {}, {}
         for sine in (True, False):
             n = sum(self.nonzero) if sine else len(indices)
-            matrix = np.eye(n)
+            matrix = self.interval(-self.full / 2, self.full / 2, sine)[0] if len(self.walls) else np.eye(n)
             self.sides[sine] = [self.interval(a, a + padding, sine)[0] if padding else np.zeros((n, n))
                                 for a in (-self.full / 2, span / 2)]
             if stretch:
-                t, w = np.polynomial.legendre.leggauss(len(indices) + 12)
-                u = (1 + t) / 2
-                for side, sign in enumerate((-1, 1)):
-                    v = self.values(sign * (span / 2 + padding * u), sine)
-                    absorbed = 1j * (v * (w * padding * u * u * stretch / 2)) @ v.T
+                for side, (a, b) in enumerate(((-self.full / 2, -span / 2), (span / 2, self.full / 2))):
+                    x, w = self.nodes(a, b)
+                    v, u = self.values(x, sine), (abs(x) - span / 2) / padding
+                    absorbed = 1j * (v * (w * u * u * stretch)) @ v.T
                     self.sides[sine][side] = self.sides[sine][side] + absorbed
                     matrix = matrix + absorbed
             self.mass[sine] = matrix
@@ -100,7 +114,37 @@ class _Axis:
     def values(self, x, sine):
         wave = self.k[self.nonzero] if sine else self.k
         norm = self.norm[self.nonzero] if sine else self.norm
-        return norm[:, None] * (np.sin if sine else np.cos)(wave[:, None] * (x + self.full / 2))
+        return norm[:, None] * (np.sin if sine else np.cos)(wave[:, None] * (self.even(x) + self.full / 2))
+
+    def _raw(self, x):
+        away = (np.asarray(x, float)[..., None] - self.walls) / WALL_REACH
+        return x + GATHER * WALL_REACH * np.sum(np.arctan(away), axis=-1), 1 + GATHER * np.sum(1 / (1 + away**2), axis=-1)
+
+    def even(self, x):
+        """The coordinate in which the waves are even."""
+        if not len(self.walls):
+            return x
+        (lo, hi), _ = self._raw(np.array([-self.full / 2, self.full / 2]))
+        return (self._raw(x)[0] - lo) * self.full / (hi - lo) - self.full / 2
+
+    def density(self, x):
+        """Resolution at x compared to even waves."""
+        if not len(self.walls):
+            return np.ones(np.shape(x))
+        (lo, hi), _ = self._raw(np.array([-self.full / 2, self.full / 2]))
+        return self._raw(x)[1] * self.full / (hi - lo)
+
+    def nodes(self, a, b):
+        """Points and weights that integrate products of two waves from a to b."""
+        cuts = self.walls[:, None] + WALL_REACH * np.array([-3, -1, 0, 1, 3])
+        cuts = np.unique(np.r_[a, cuts[(cuts > a) & (cuts < b)], b])
+        x, w = [], []
+        for lo, hi in zip(cuts, cuts[1:]):
+            waves = self.k[-1] * float(self.even(hi) - self.even(lo))
+            t, weight = _gauss(int(np.ceil(waves)) + (20 if len(self.walls) else 16))
+            x.append((lo + hi) / 2 + (hi - lo) / 2 * t)
+            w.append((hi - lo) / 2 * weight)
+        return np.concatenate(x), np.concatenate(w)
 
     def interval(self, a, b, sine, da=0.0, db=0.0):
         wave = self.k[self.nonzero] if sine else self.k
@@ -111,9 +155,14 @@ class _Axis:
                 (b - a) * np.cos(q * ((a + b + self.full) / 2)) * np.sinc(q * (b - a) / (2 * np.pi))
             )
 
-        one = integral(wave[:, None] - wave)
-        two = integral(wave[:, None] + wave)
-        win = np.outer(norm, norm) * (one - two if sine else one + two) / 2
+        if len(self.walls):
+            x, w = self.nodes(a, b)
+            v = self.values(x, sine)
+            win = (v * w) @ v.T
+        else:
+            one = integral(wave[:, None] - wave)
+            two = integral(wave[:, None] + wave)
+            win = np.outer(norm, norm) * (one - two if sine else one + two) / 2
         if not (da or db):
             return win, np.zeros_like(win)
         edges = self.values(np.array([a, b]), sine)
@@ -129,6 +178,9 @@ class Vector:
     sections are disjoint Rectangles or tuples thereof, with symmetry=False.
 
     padding is the thickness of the absorber, or one for x and one for y.
+
+    walls are points on x and on y around which the basis is denser. They make
+    corners and small steps converge with far fewer functions.
 
     symmetry selects modes whose Ex is even in both axes. A pair such as
     (False, True) applies it to x and y separately.
@@ -151,6 +203,7 @@ class Vector:
     strict: bool = False
     gain_tol: float = 1e-3
     lossless: bool = True
+    walls: tuple = ((), ())
 
     def __post_init__(self):
         if not np.isfinite(self.gain_tol) or self.gain_tol < 0:
@@ -165,6 +218,12 @@ class Vector:
         if len(pair) != 2 or any(type(v) is not bool for v in pair):
             raise ValueError("symmetry is a bool or a pair of bools")
         object.__setattr__(self, "symmetry", pair)
+        walls = tuple(tuple(float(v) for v in points) for points in self.walls)
+        if len(walls) != 2 or any(not abs(v) < b / 2 for points, b in zip(walls, self.box) for v in points):
+            raise ValueError("Give walls for x and for y, inside the box")
+        if any(even and not np.allclose(sorted(p), sorted(-v for v in p)) for even, p in zip(pair, walls)):
+            raise ValueError("Walls must be symmetric on an axis with symmetry")
+        object.__setattr__(self, "walls", walls)
         if self.core is None:
             object.__setattr__(self, "core", float(Si(self.wavelength)))
         if self.clad is None:
@@ -189,7 +248,8 @@ class Vector:
         nx, ny = self.order
         ix = 2 * np.arange(nx) if self.symmetry[0] else np.arange(nx + 1)
         iy = 2 * np.arange(ny) + 1 if self.symmetry[1] else np.arange(ny + 1)
-        return tuple(_Axis(i, s, p, self.stretch) for i, s, p in zip((ix, iy), self.box, np.broadcast_to(self.padding, 2)))
+        return tuple(_Axis(i, s, p, self.stretch, w)
+                     for i, s, p, w in zip((ix, iy), self.box, np.broadcast_to(self.padding, 2), self.walls))
 
     def _rects(self, section):
         if isinstance(section, CrossSection):
@@ -341,9 +401,10 @@ class Vector:
             raise ValueError("Channel near cutoff. Increase the transverse order or change the box")
         cutoff = k0 * self._escape(section)
         # Radiation loses light. A mode that seems to gain some is a guided one
-        # that the basis does not resolve well yet.
+        # that the basis does not resolve well yet. A wave just above the cutoff
+        # that loses more than its distance from it belongs to a slab.
         loss = beta.imag / k0
-        guided = (beta.real > cutoff) & (loss < self.guided_tol) & (loss > -5 * self.guided_tol)
+        guided = (beta.real > cutoff) & (loss < np.minimum(self.guided_tol, (beta.real - cutoff) / k0)) & (loss > -5 * self.guided_tol)
         # A finite basis can give a wave that travels forward a slightly negative
         # decay. Only turn around waves that really decay backward.
         beta[(beta.real + beta.imag < 0) & ~guided] *= -1
@@ -376,9 +437,10 @@ class Vector:
         if self.lossless:
             if leaky:
                 # The finite basis also decays the modes of the straight guide,
-                # which should not. What the bend adds to that is real loss.
-                false = self._straight(section)[0][:n].imag
-                beta[: len(false)] -= 1j * false
+                # which should not. What the bend adds to that is real loss. The
+                # ratio accounts for the length of the path that the mode takes.
+                false = self._straight(section)[0][:n]
+                beta[: len(false)] -= 1j * false.imag * beta[: len(false)].real / false.real
             else:
                 beta[:n] = beta[:n].real
             beta = beta.real + 1j * np.maximum(beta.imag, 0)
@@ -419,11 +481,13 @@ class Vector:
         x, y = (np.linspace(-b / 2, b / 2, 2 * int(np.ceil(b / 0.08)) + 1) for b in self.box)
         cos_x, sin_x = ax.values(x, False), ax.values(x, True)
         cos_y, sin_y = ay.values(y, False), ay.values(y, True)
+        # Fields along the even coordinates, changed back to fields along x and y.
+        scale_x, scale_y = ax.density(x)[:, None], ay.density(y)
         split = len(cos_x) * len(sin_y)
         signs = []
         for v in h.T:
-            parts = (cos_x.T @ v[:split].reshape(len(cos_x), -1) @ sin_y,
-                     sin_x.T @ v[split:].reshape(len(sin_x), -1) @ cos_y)
+            parts = (cos_x.T @ v[:split].reshape(len(cos_x), -1) @ sin_y * scale_y,
+                     sin_x.T @ v[split:].reshape(len(sin_x), -1) @ cos_y * scale_x)
             field = max(parts, key=lambda f: np.max(abs(f)))
             signs.append(-1.0 if field.flat[lower_left_lobe(x, y, field)] < 0 else 1.0)
         return np.array(signs)

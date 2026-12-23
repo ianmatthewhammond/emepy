@@ -180,12 +180,45 @@ def test_mode_signs_and_leads_do_not_depend_on_the_window():
 
 
 def test_a_misplaced_stop_band_is_not_converged():
-    """Two coarse runs both miss the stop band and agree on 99%. The answer is below 65%."""
+    """Two coarse runs with even waves both miss the stop band and agree on 99%. The answer is below 65%."""
+    from emepy.device import _fringes
+
     period, n = .31773500464425225, 100
     device = Device([strip(.47)] + [strip(.53), strip(.47)] * n + [strip(.47)], [period / 2] * (2 * n))
+    even = [Vector((n, n), (1.53, 1.22), stretch=4., **INDEX).solve(device.sections, device.lengths) for n in (4, 5)]
+    assert min(s.transmission for s in even) > .95 and _fringes(*even[::-1]) > .3
     with pytest.warns(RuntimeWarning, match="uncertain"):
         result = device.solve(excitation="te0", densities=(3, 4))
-    assert result.power() > .95 and result.uncertainty > .3
+    assert result.power() < .65 and not result.converged
+
+
+def test_waves_gathered_at_the_walls():
+    """The Bragg grating of the EMEPy paper, Optics Letters 47, 1383 (2022).
+
+    MPB puts its stop band between 1.5419 and 1.5520 µm, for which coupled mode
+    theory gives a reflection of 0.48. Even waves reach 0.17 with 300 functions.
+    """
+    sections = [strip(.46)] + [strip(.46), strip(.54)] * 50 + [strip(.54)]
+    sections = [CrossSection.strip(b.blocks[0].x[1] * 2, core=3.4757, clad=1.4440224) for b in sections]
+    result = Device(sections, [.159] * 100, 1.547).solve(excitation="te0", densities=(7, 8), tolerance=.05)
+    assert result.power("left@0") == pytest.approx(.48, abs=.05)
+    assert result.power() + result.power("left@0") == pytest.approx(1, abs=.01)
+    # Walls change the basis, not the problem.
+    walls = ((-.25, .25), (-.11, .11))
+    a, b = (Vector((9, 8), (1.5, 1.2), stretch=4., walls=w, **INDEX) for w in (walls, ((), ())))
+    fine = Vector((20, 18), (1.5, 1.2), stretch=4., **INDEX).modes(strip(.5)).beta[0].real
+    assert abs(a.modes(strip(.5)).beta[0].real - fine) < abs(b.modes(strip(.5)).beta[0].real - fine) / 4
+    # Ports next to each other rule out the symmetric basis, but not equal results.
+    tips = [CrossSection.strip(.5, x=x, core=3.48, clad=1.44) for x in (-.4, .4)]
+    pair = CrossSection(tips[0].blocks + tips[1].blocks, 1.44)
+    ports = [Port("in", "left", strip(1.5)), Port("a", "right", tips[0]), Port("b", "right", tips[1])]
+    with pytest.warns(RuntimeWarning):
+        split = Device([strip(1.5), strip(1.4), pair], [.5], ports=ports).solve(excitation="te0", densities=(5,))
+    assert split.power("a@0", "in@0") == pytest.approx(split.power("b@0", "in@0"), rel=1e-6)
+    with pytest.raises(ValueError, match="symmetric"):
+        Vector(walls=((.1,), ()))
+    with pytest.raises(ValueError, match="inside the box"):
+        Vector(walls=((-5., 5.), ()))
 
 
 def test_weak_guides_get_a_wide_window():

@@ -25,13 +25,12 @@ def _curved_axis(axis, curvature, center):
     pieces = []
     if not axis.padding:
         return pieces
-    t, w = np.polynomial.legendre.leggauss(2 * len(axis.k) + 12)
-    u = (1 + t) / 2
     for sign in (-1, 1):
         # The stretched coordinate continues the bend into the absorber.
-        x = sign * (axis.span / 2 + axis.padding * u)
+        x, w = axis.nodes(*sorted((sign * axis.span / 2, sign * axis.full / 2)))
+        u = (abs(x) - axis.span / 2) / axis.padding
         far = x + 1j * sign * axis.stretch * axis.padding * u**3 / 3
-        pieces.append((x, w * axis.padding / 2 * (1 + 1j * axis.stretch * u**2), 1 - curvature * (far - center)))
+        pieces.append((x, w * (1 + 1j * axis.stretch * u**2), 1 - curvature * (far - center)))
     return pieces
 
 
@@ -63,10 +62,9 @@ def _curved(model, curvature, center):
 
 def _weighted(axis, a, b, sine, curvature, center, power):
     """Integral of f_i f_j h**power between a and b."""
-    t, w = np.polynomial.legendre.leggauss(int(np.ceil(axis.k[-1] * (b - a))) + 16)
-    x = (a + b) / 2 + (b - a) / 2 * t
+    x, w = axis.nodes(a, b)
     v = axis.values(x, sine)
-    return (v * (w * (b - a) / 2 * (1 - curvature * (x - center)) ** power)) @ v.T
+    return (v * (w * (1 - curvature * (x - center)) ** power)) @ v.T
 
 
 def _bent(model, section):
