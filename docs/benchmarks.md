@@ -19,6 +19,20 @@ This is the grating benchmarked for [the EMEPy paper](https://doi.org/10.1364/OL
 
 MPB gives band edges at 1.5419 and 1.5520 µm, at 40 pixels per period. The much deeper FDTD curve has not been explained. `examples/benchmarks/paper_bragg.py` computes the EMEPy curve.
 
+## Taper of the EMEPy paper
+
+A guide narrows from 0.8 by 0.3 µm to 0.25 by 0.15 µm over 2 µm, in 19 steps as in 2022.
+
+| | Transmission |
+|---|---:|
+| EMEPy, uncertainty 0.003 | 0.640 |
+| Meep at 20, 30 and 40 pixels per µm | 0.48, 0.59, 0.60 |
+| Meep at 30, relative to a straight tip | 0.63 |
+| EMEPy with neural networks, 2022 | 0.93 |
+| EMEPy with Lumerical's modes, 2022 | 0.89 |
+
+The 2022 runs kept one mode per section, which cannot show the light that the tip radiates. The mode of the tip reaches far into the oxide, so Meep needs fine pixels and still rises with them.
+
 ## Directional couplers
 
 The difference between the effective indices of the two supermodes sets how fast light crosses between guides 0.5 µm wide.
