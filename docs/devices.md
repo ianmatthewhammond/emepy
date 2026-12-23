@@ -60,10 +60,25 @@ For the fd_modes method, `uncertainty` estimates the power outside the retained 
 
 `converged` is about powers. Phases need finer effective indices, and settle later in long devices.
 
-Long gratings are the hardest case. Their stop band moves with the effective index, so check the spectrum as well as one wavelength. Many will not converge within the default `max_size`.
+Long gratings are the hardest case. Their stop band moves with the effective index, so check the spectrum as well as one wavelength. Some will not converge within the default `max_size`.
 
 The window starts at 0.5 µm around the core and grows for weakly guiding leads. Cores with little contrast or much thinner than 0.2 µm can still fail with "Missing guided lead". Give them a larger `margin`, such as 4, and lower `densities`, such as `(1, 1.5, 2)`.
 
+## Resolution at the walls
+
+Fields peak at the walls of a core, and small steps scatter light through exactly that part of the field. `solve` therefore gathers its basis around all walls of the device. That is known as adaptive spatial resolution in Fourier methods. It needs no input.
+
+The grating of the [EMEPy paper](https://doi.org/10.1364/OL.443664) shows the effect. It has 50 periods of 318 nm with widths of 0.46 and 0.54 µm. MPB gives the edges of its stop band, from which coupled mode theory predicts a peak reflection of 0.48.
+
+| Functions | Even basis | Gathered at the walls |
+|---:|---:|---:|
+| 189 | 0.07 | 0.45 |
+| 300 | 0.18 | 0.46 |
+| 434 | 0.26 | 0.46 |
+| 1173 | 0.43 | |
+
+Tapers gain less, because their walls are spread over a range.
+
 ## Using the solver directly
 
-`emepy.Vector` gives control over the basis, window and boundary, and returns all interior waves. `emepy.Strip` is a faster closed-box solver for centered strips. Guided modes of a lossless guide cannot decay. A finite basis gives them a small artificial decay, which `Vector` removes by default and reports as `decay` on each solved layer.
+`emepy.Vector` gives control over the basis, window and boundary, and returns all interior waves. Its basis is even unless you pass `walls`, such as `walls=((-0.25, 0.25), (-0.11, 0.11))`. `emepy.Strip` is a faster closed-box solver for centered strips. Guided modes of a lossless guide cannot decay. A finite basis gives them a small artificial decay, which `Vector` removes by default and reports as `decay` on each solved layer.

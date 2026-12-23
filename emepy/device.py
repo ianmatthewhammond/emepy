@@ -260,7 +260,26 @@ class _Frame:
         order = tuple(max(3, (n + 1) // 2 if e else n) for n, e in zip(top, even))
         background = sections[0].background
         return Vector(order=order, box=box, padding=padding, stretch=stretch, symmetry=even, height=self.core[1],
-                      wavelength=self.device.wavelength, core=background, clad=background)
+                      wavelength=self.device.wavelength, core=background, clad=background,
+                      walls=self._walls(box, even))
+
+    def _walls(self, box, even):
+        """Places on both axes where the sections have walls, one for each group closer than the basis can tell."""
+        from .vector import WALL_REACH
+
+        sections, out = {*self.sections(), *(p.section for p in self.ports())}, []
+        for name, size, mirrored in zip("xy", box, even):
+            found = {v for s in sections for b in s.blocks for v in getattr(b, name)
+                     if v is not None and abs(v) < size / 2 - 1e-9}
+            groups = []
+            for v in sorted({abs(v) for v in found} if mirrored else found):
+                if groups and v - groups[-1][0] <= 2 * WALL_REACH:
+                    groups[-1].append(v)
+                else:
+                    groups.append([v])
+            middle = {round((g[0] + g[-1]) / 2, 9) for g in groups}
+            out.append(tuple(sorted(middle | {-v for v in middle} if mirrored else middle)))
+        return tuple(out)
 
     def _absorber(self, box):
         """Thickness per axis and strength.
