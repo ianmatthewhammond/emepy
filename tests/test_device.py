@@ -208,6 +208,13 @@ def test_waves_gathered_at_the_walls():
     a, b = (Vector((9, 8), (1.5, 1.2), stretch=4., walls=w, **INDEX) for w in (walls, ((), ())))
     fine = Vector((20, 18), (1.5, 1.2), stretch=4., **INDEX).modes(strip(.5)).beta[0].real
     assert abs(a.modes(strip(.5)).beta[0].real - fine) < abs(b.modes(strip(.5)).beta[0].real - fine) / 4
+    # Ports next to each other rule out the symmetric basis, but not equal results.
+    tips = [CrossSection.strip(.5, x=x, core=3.48, clad=1.44) for x in (-.4, .4)]
+    pair = CrossSection(tips[0].blocks + tips[1].blocks, 1.44)
+    ports = [Port("in", "left", strip(1.5)), Port("a", "right", tips[0]), Port("b", "right", tips[1])]
+    with pytest.warns(RuntimeWarning):
+        split = Device([strip(1.5), strip(1.4), pair], [.5], ports=ports).solve(excitation="te0", densities=(5,))
+    assert split.power("a@0", "in@0") == pytest.approx(split.power("b@0", "in@0"), rel=1e-6)
     with pytest.raises(ValueError, match="symmetric"):
         Vector(walls=((.1,), ()))
     with pytest.raises(ValueError, match="inside the box"):

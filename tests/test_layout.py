@@ -1,7 +1,6 @@
 """Real gdsfactory components. Run with pytest -m layout and the layout extra."""
 
 import json
-import warnings
 
 import numpy as np
 import pytest
@@ -55,16 +54,11 @@ def test_coupler_matches_supermode_theory():
     layout = from_component(gf.components.coupler_straight(length=length, gap=.27), vertical(), indices=INDICES)
     result = layout.solve(tolerance=.02)
     assert result.converged and set(result.ports) == {"o1@0", "o2@0", "o3@0", "o4@0"}
-    # Independent indices of the two supermodes, from finite differences.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        whole = Device(layout.device().sections[:1] * 2, []).solve("fd_modes", num_modes=2, spacing=.02, refine=False)
-    even, odd = whole.neff[:2]
-    crossed = np.sin(np.pi * (even - odd) * length / 1.55) ** 2
+    # The indices of the two supermodes differ by 0.01133 in MPB at 100 pixels per µm.
+    crossed = np.sin(np.pi * .01133 * length / 1.55) ** 2
     assert result.power("o3@0", "o1@0") + result.power("o4@0", "o1@0") == pytest.approx(1, abs=.01)
-    # Coarser runs of the full-vector solver pass the maximum and agree on 0.991.
-    assert result.power("o4@0", "o1@0") == pytest.approx(1 - crossed, abs=.02)
-    assert result.power("o3@0", "o1@0") == pytest.approx(crossed, abs=.02)
+    assert result.power("o4@0", "o1@0") == pytest.approx(1 - crossed, abs=.01)
+    assert result.power("o3@0", "o1@0") == pytest.approx(crossed, abs=.01)
 
 
 def test_slices_and_sax_names():

@@ -261,23 +261,25 @@ class _Frame:
         background = sections[0].background
         return Vector(order=order, box=box, padding=padding, stretch=stretch, symmetry=even, height=self.core[1],
                       wavelength=self.device.wavelength, core=background, clad=background,
-                      walls=self._walls(box, even))
+                      walls=self._walls(box))
 
-    def _walls(self, box, even):
+    def _walls(self, box):
         """Places on both axes where the sections have walls, one for each group closer than the basis can tell."""
         from .vector import WALL_REACH
 
         sections, out = {*self.sections(), *(p.section for p in self.ports())}, []
-        for name, size, mirrored in zip("xy", box, even):
-            found = {v for s in sections for b in s.blocks for v in getattr(b, name)
-                     if v is not None and abs(v) < size / 2 - 1e-9}
+        for name, size in zip("xy", box):
+            found = {round(v, 6) + 0.0 for s in sections for b in s.blocks for v in getattr(b, name)
+                     if v is not None and abs(v) < size / 2 - 1e-6}
+            # Keep the symmetry of the device, even if the solver does not use it.
+            mirrored = all(-v in found for v in found)
             groups = []
             for v in sorted({abs(v) for v in found} if mirrored else found):
                 if groups and v - groups[-1][0] <= 2 * WALL_REACH:
                     groups[-1].append(v)
                 else:
                     groups.append([v])
-            middle = {round((g[0] + g[-1]) / 2, 9) for g in groups}
+            middle = {(g[0] + g[-1]) / 2 for g in groups}
             out.append(tuple(sorted(middle | {-v for v in middle} if mirrored else middle)))
         return tuple(out)
 
