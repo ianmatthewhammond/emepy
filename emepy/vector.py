@@ -403,13 +403,57 @@ class Vector:
 
     def modes(self, section):
         """Find outgoing modes. Exterior ports are guided modes only."""
-        leaky = bool(getattr(section, "curvature", 0.0))
         p, q = self.operators(section)
         eigvals, e, rows, columns = self._eigen(p, q)
         beta = np.sqrt(eigvals.astype(complex))
         k0 = 2 * np.pi / self.wavelength
         if np.min(abs(beta)) < 1.0e-6 * k0:
             raise ValueError("Channel near cutoff. Increase the transverse order or change the box")
+        return self._sorted(section, beta, e, q, rows, columns)
+
+    def guided(self, section, q, products, parts):
+        """Only the guided modes, from the blocks of PQ on the rows of each mirror symmetry."""
+        from .march import _leading
+
+        k0 = 2 * np.pi / self.wavelength
+        index = np.sqrt(np.max(section.pixels(self.box, self.clad).epsilon))
+        cutoff = k0 * self._escape(section)
+        rows, betas, fields, columns = np.empty(len(q), int), [], [], []
+        for number, (part, m) in enumerate(zip(parts, products)):
+            top = self._highest.get(number)
+            beta, inside = _leading(m, 1.03 * top if top else k0 * index, cutoff)
+            if top and (not len(beta) or np.max(beta.real) > 1.02 * top):
+                # The guess from the previous section was too low.
+                beta, inside = _leading(m, k0 * index, cutoff)
+            if len(beta):
+                self._highest[number] = np.max(beta.real)
+            if len(beta) > 1:
+                # Modes are orthogonal under Q. Settle that among those found, which also
+                # squares the error of their propagation constants.
+                own = q[np.ix_(part, part)] @ inside
+                squares, mix = eig(own.T @ (m @ inside), own.T @ inside)
+                beta, inside = np.sqrt(squares), inside @ mix
+            e = np.zeros((len(q), len(beta)), complex)
+            e[part] = inside
+            rows[part] = number
+            betas.append(beta)
+            fields.append(e)
+            columns.append(np.full(len(beta), number))
+        if section.curvature:
+            straight = replace(section, curvature=0.0)
+            if straight not in self._straight_modes:
+                p, other = self.operators(straight)
+                whole = [np.arange(len(p))]
+                self.guided(straight, other, [p @ other], whole)
+        found = self._sorted(section, np.concatenate(betas), np.hstack(fields), q, rows, np.concatenate(columns))
+        n = found.count
+        return replace(found, beta=found.beta[:n], raw_beta=found.raw_beta[:n], e=found.e[:, :n], h=found.h[:, :n],
+                       columns=found.columns[:n])
+
+    def _sorted(self, section, beta, e, q, rows, columns):
+        """Normalized modes, the guided ones first."""
+        leaky = bool(getattr(section, "curvature", 0.0))
+        k0 = 2 * np.pi / self.wavelength
         cutoff = k0 * self._escape(section)
         # Radiation loses light. A mode that seems to gain some is a guided one
         # that the basis does not resolve well yet. A wave just above the cutoff
@@ -456,7 +500,7 @@ class Vector:
                 beta[:n] = beta[:n].real
             beta = beta.real + 1j * np.maximum(beta.imag, 0)
         if not leaky and isinstance(section, CrossSection):
-            self._straight_modes[section] = raw[:n], e[:, :n], h[:, :n]
+            self._straight_modes[section] = raw[:n], e[:, :n].copy(), h[:, :n].copy()
         return _Basis(beta, e, h, n, self, raw, cutoff, leaky, rows, columns)
 
     def _eigen(self, p, q):
@@ -489,6 +533,44 @@ class Vector:
             start = stop
         return values, vectors, rows, columns
 
+    def _between(self, other):
+        """For Ex and for Ey, the matrices on x and y that bring them from another basis into this one."""
+        if self.walls > other.walls:
+            # The way back is the exact inverse, so that a mirrored device gives mirrored results.
+            return [[np.linalg.inv(m) for m in pair] for pair in other._between(self)]
+
+        def between(a, b, sine, along):
+            # Fields along the axis scale with the map. The others do not.
+            x, w = a.merged(b)
+            u, v = a.values(x, sine), b.values(x, sine)
+            return (u * (w * (b if along else a).density(x))) @ v.T
+
+        return [[np.eye(sum(a.nonzero) if sine else len(a.k)) if np.array_equal(a.walls, b.walls)
+                 else between(a, b, sine, not sine) for a, b, sine in zip(self._axes, other._axes, sines)]
+                for sines in ((False, True), (True, False))]
+
+    def turning(self, other, part):
+        """A function that brings Hy and Hx from another basis into this one, for the rows in part."""
+        blocks, pieces, start = self._between(other), [], 0
+        for mx, my in blocks:
+            size = len(mx) * len(my)
+            own = part[(part >= start) & (part < start + size)] - start
+            ix, iy = np.unique(own // len(my)), np.unique(own % len(my))
+            assert len(ix) * len(iy) == len(own)
+            pieces.append([np.linalg.inv(m).T[np.ix_(i, i)] for m, i in ((mx, ix), (my, iy))])
+            start += size
+
+        def turn(fields):
+            out, start = [], 0
+            for mx, my in pieces:
+                stop = start + len(mx) * len(my)
+                grid = my @ fields[start:stop].reshape(len(mx), len(my), -1)
+                out.append(np.tensordot(mx, grid, 1).reshape(stop - start, -1))
+                start = stop
+            return np.vstack(out)
+
+        return turn
+
     def express(self, layer):
         """The fields of a layer solved with other walls, in the basis of this one.
 
@@ -496,19 +578,7 @@ class Vector:
         Power and reciprocity survive exactly, because magnetic fields change
         with the inverse transpose of what changes electric fields.
         """
-        def between(a, b, sine, along):
-            # Fields along the axis scale with the map. The others do not.
-            x, w = a.merged(b)
-            u, v = a.values(x, sine), b.values(x, sine)
-            return (u * (w * (b if along else a).density(x))) @ v.T
-
-        other, (x, y) = layer.model, self._axes
-        ox, oy = other._axes
-        blocks = []
-        for sine_x, sine_y in ((False, True), (True, False)):
-            maps = [np.eye(len(a.k) if not sine else sum(a.nonzero)) if a.walls.tolist() == b.walls.tolist()
-                    else between(a, b, sine, not sine) for a, b, sine in ((x, ox, sine_x), (y, oy, sine_y))]
-            blocks.append(maps)
+        blocks = self._between(layer.model)
         split = len(blocks[0][0]) * len(blocks[0][1])
 
         def apply(fields, inverse):
@@ -522,6 +592,11 @@ class Vector:
             return np.vstack(out)
 
         return replace(layer, e=apply(layer.e, False), h=apply(layer.h, True), model=self)
+
+    @cached_property
+    def _highest(self):
+        """Largest propagation constant of the last section, for each mirror symmetry."""
+        return {}
 
     @cached_property
     def _straight_modes(self):
