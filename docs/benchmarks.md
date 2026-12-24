@@ -48,12 +48,12 @@ Power that crosses in whole couplers, `coupler(gap=0.236, dy=5, dx=10)` with its
 
 | Length | EMEPy, 462 functions | EMEPy, 792 functions | Lumerical FDTD |
 |---:|---:|---:|---:|
-| 0 | 0.011 | 0.005 | 0.007 |
-| 5 µm | 0.066 | 0.050 | 0.054 |
-| 10 µm | 0.161 | 0.135 | 0.141 |
-| 20 µm | 0.434 | 0.396 | 0.401 |
+| 0 | 0.010 | 0.005 | 0.007 |
+| 5 µm | 0.064 | 0.048 | 0.054 |
+| 10 µm | 0.158 | 0.133 | 0.141 |
+| 20 µm | 0.431 | 0.393 | 0.401 |
 
-These use slices of 0.25 µm. Slices of 0.5 µm scatter most of the light in the S-bends, which `solve` notices. Left to refine itself with `tolerance=0.03`, the 10 µm coupler converges to 0.147 with an uncertainty of 0.026. That took 98 minutes on a busy 2009 Mac Pro.
+These use slices of 0.25 µm. Slices of 0.5 µm scatter most of the light in the S-bends, which `solve` notices. Left to refine itself with `tolerance=0.03`, the 10 µm coupler converges to 0.152 with an uncertainty of 0.025. That took 18 minutes and 2 GB on a busy 2009 Mac Pro.
 
 ## Bends
 
