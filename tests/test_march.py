@@ -61,3 +61,20 @@ def test_convergence_checks_agree():
     new, old = (cascade(m, frame.sections(), device.lengths) for m in (models, coarse))
     for a, b in zip(results[0], _other_beats(new, old)):
         np.testing.assert_allclose(a, b, atol=1e-7)
+
+
+@pytest.mark.parametrize("symmetry", [(False, True), (True, True), False])
+def test_no_guided_mode_is_missed(symmetry):
+    """Wide sections guide many modes. Some between the largest and the cutoff were once left out."""
+    order = {(False, True): (24, 6), (True, True): (13, 6), False: (16, 6)}[symmetry]
+    # One model for all, as in a taper, and a new one each time, as in an S-bend.
+    model = Vector(order, (3.5, 1.2), symmetry=symmetry, **SHARED)
+    shapes = [guides(0., width=w) for w in (.5, 1.2, 2.5)] + [guides(-d, d, width=w) for d, w in ((.4, .5), (.65, 1.))]
+    for section in shapes:
+        for used in (model, replace(model, walls=((-.25, .25), (-.11, .11)))):
+            full = used.modes(section)
+            p, q = used.operators(section)
+            parts = [np.flatnonzero(full.rows == v) for v in range(full.rows.max() + 1)]
+            quick = used.guided(section, q, [p[np.ix_(v, v)] @ q[np.ix_(v, v)] for v in parts], parts)
+            assert quick.count == full.count
+            np.testing.assert_allclose(quick.beta, full.beta[: full.count], atol=1e-7)

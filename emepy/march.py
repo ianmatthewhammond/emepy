@@ -137,7 +137,7 @@ def _leading(m, top, floor, width=4):
     n = len(m)
     factors = [lu_factor(m - shift**2 * np.eye(n)) for shift in (top, floor + 0.07 * (top - floor))]
     fresh = np.linalg.qr(np.random.default_rng(1).normal(size=(n, min(width, n))) + 0j)[0]
-    space, image, latest = fresh, m @ fresh, [fresh, fresh]
+    space, image, latest, settled = fresh, m @ fresh, [fresh, fresh], None
     for depth in range(1, n // (4 * width)):
         new = np.hstack([lu_solve(f, block) for f, block in zip(factors, latest)])
         new /= np.linalg.norm(new, axis=0)
@@ -150,14 +150,21 @@ def _leading(m, top, floor, width=4):
             continue
         values, small = np.linalg.eig(space.conj().T @ image)
         roots = np.sqrt(values)
-        order = np.argsort(np.minimum(abs(roots - top), abs(roots - floor)))[: 40]
-        roots, small = roots[order], small[:, order]
+        wanted = (roots.real > floor) & (abs(roots.imag) < 0.05 * floor)
+        # All of those, and a few others close to the shifts.
+        others = np.flatnonzero(~wanted)
+        others = others[np.argsort(np.minimum(abs(roots - top), abs(roots - floor))[others])[:12]]
+        pick = np.r_[np.flatnonzero(wanted), others]
+        roots, small, wanted = roots[pick], small[:, pick], wanted[pick]
         vectors = space @ small
         wrong = np.linalg.norm(image @ small - vectors * roots**2, axis=0) / floor**2
-        wanted = (roots.real > floor) & (abs(roots.imag) < 0.05 * floor)
-        # Some below the wanted ones have to settle too, which shows that none is missing.
         if np.all(wrong[wanted] < 1e-8) and np.any(wrong[~wanted] < 1e-2):
-            return roots[wanted], vectors[:, wanted]
+            # Others have settled as well, and a second look finds no more.
+            if settled == np.count_nonzero(wanted):
+                return roots[wanted], vectors[:, wanted]
+            settled = np.count_nonzero(wanted)
+        else:
+            settled = None
     values, vectors = np.linalg.eig(m)
     roots = np.sqrt(values)
     wanted = (roots.real > floor) & (abs(roots.imag) < 0.05 * floor)
