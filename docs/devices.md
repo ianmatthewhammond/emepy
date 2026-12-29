@@ -52,7 +52,7 @@ For the vector method, each step to a finer basis or a wider window records in `
 | `gain` | Power created, which a lossless device cannot do |
 | `radiation` | Change in bend loss that the change in effective index implies |
 
-`uncertainty` is the largest of these in the last steps. That is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false.
+`uncertainty` is the largest of these in the last steps. That is evidence of convergence and not a guaranteed error bound. If it stays above `tolerance`, a warning is raised and `converged` is false. The last step repeats the solve in a wider window. If that exceeds `max_size`, the window is tested at the resolution before, and that entry has `window_test_only`.
 
 For the fd_modes method, `uncertainty` estimates the power outside the retained modes. Nothing has been refined to confirm it, so `converged` stays false even when the estimate is small. Compare with the vector method before relying on the result.
 

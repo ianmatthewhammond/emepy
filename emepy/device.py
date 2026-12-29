@@ -574,7 +574,24 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
             history.append(dict(density=density, margin=margin, error=problem))
         return wide
 
-    floor, uncertainty, previous, best, tested = margin, 1.0, None, None, False
+    def test_window(solution, density, margin, coarser):
+        """The better of this result and one in a wider window, and the change. None if there is no room."""
+        wide = widen(density, 1.5 * margin)
+        if wide is not None:
+            return wide, compare(wide, solution)
+        # The effect of the window hardly depends on the resolution. Test it where a wider one fits.
+        if coarser is not None:
+            before, density, used = coarser
+            if used != margin:
+                before = widen(density, margin)
+            wide = widen(density, 1.5 * margin) if before is not None else None
+            if wide is not None:
+                change = compare(wide, before)
+                history[-1]["window_test_only"] = True
+                return solution, change
+        return solution, None
+
+    floor, uncertainty, previous, best, tested, coarser, latest = margin, 1.0, None, None, False, None, None
     for density in densities:
         try:
             solution = run(density, margin)
@@ -588,28 +605,27 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
             history.append(dict(density=density, margin=margin, error="max_size reached"))
             break
         best, reach = solution, _reach(solution.solution)
+        coarser, latest = latest, (solution, density, margin)
         if margin < 0.8 * reach:
             margin, previous, uncertainty = reach, None, 1.0
             solution = widen(density, margin)
             if solution is None:
                 continue
             best = solution
+            latest = solution, density, margin
         if previous is not None:
             uncertainty = compare(solution, previous)
             if solution.neff.shape == previous.neff.shape:
                 history[-1]["neff_change"] = float(np.max(abs(solution.neff - previous.neff)))
             if uncertainty <= tolerance:
-                wide = widen(density, 1.5 * margin)
+                best, moved = test_window(solution, density, margin, coarser)
                 tested = True
-                if wide is None:
-                    uncertainty = max(uncertainty, 2 * tolerance)
-                    break
-                moved = compare(wide, solution)
-                best, uncertainty = wide, max(uncertainty, moved, wide.missing)
-                if moved <= tolerance:
+                uncertainty = max(uncertainty, 2 * tolerance if moved is None else moved, best.missing)
+                if best is solution or moved <= tolerance:
                     break
                 margin = floor = 1.5 * margin
-                solution = wide
+                solution = best
+                latest = solution, density, margin
         previous = solution
         # Coarse runs exaggerate how far the field reaches.
         margin = max(floor, min(margin, _reach(solution.solution)))
@@ -618,12 +634,8 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
                          "core needs a larger margin, and a large window needs a larger max_size")
     if previous is not None and not tested and len(densities) > 1:
         # The densities ran out first. The window still needs a test.
-        last = [h for h in history if "size" in h][-1]
-        wide = widen(last["density"], 1.5 * last["margin"])
-        if wide is None:
-            uncertainty = max(uncertainty, 2 * tolerance)
-        else:
-            uncertainty, best = max(uncertainty, compare(wide, best), wide.missing), wide
+        best, moved = test_window(*latest, coarser)
+        uncertainty = max(uncertainty, 2 * tolerance if moved is None else moved, best.missing)
     return Result(best.s, best.names, device.wavelength, "vector", uncertainty, tolerance, best.neff, history,
                   symmetry=best.symmetry)
 

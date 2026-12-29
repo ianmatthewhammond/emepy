@@ -79,8 +79,8 @@ These are defaults, with walls tilted by 10 degrees, solved with `tolerance=0.02
 | `bend_euler` | 0.9999 | 0.0001 |
 | `bend_s` | 0.9998 | 0.0001 |
 | `mmi1x2` | 0.481 and 0.481 | 0.012 |
-| `mmi2x2` | 0.20 and 0.34 | 0.04, not converged |
+| `mmi2x2` | 0.203 and 0.336 | 0.011 |
 
-With vertical walls `mmi2x2` gives 0.20 and 0.33. A stored Lumerical FDTD run on a coarse mesh gives 0.15 and 0.24, with the same ratio and more loss.
+With vertical walls `mmi2x2` gives 0.203 and 0.335, with an uncertainty of 0.009. A stored Lumerical FDTD run on a coarse mesh gives 0.15 and 0.24, with the same ratio and more loss.
 
 `crossing` and ring couplers are rejected, because EME needs one propagation axis.

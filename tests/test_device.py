@@ -99,8 +99,7 @@ def test_rib_with_two_claddings():
         Block((-.25, .25), (0., .22), 3.48),
     ], 1.44)
     device = Device([rib, rib], [])
-    with pytest.warns(RuntimeWarning):
-        exact = device.solve(max_size=700, densities=(5, 6.5))
+    exact = device.solve(max_size=700, densities=(5, 6.5))
     modes = device.solve("fd_modes", spacing=.02)
     # Both approach 2.52 on finer bases and grids.
     assert exact.neff[0] == pytest.approx(2.52, abs=.04)
@@ -316,3 +315,21 @@ def test_walls_follow_guides_that_move():
     # A grating keeps one basis, so that its cells still repeat.
     grating = _Frame.around(Device([strip(.46), *[strip(.54), strip(.46)] * 9], [.16] * 17), .5)
     assert len(set(grating.follow(grating.model(5, "te0")))) == 1
+
+
+def test_the_window_is_tested_where_it_fits():
+    """A wide window at the final resolution can be too large. The one before shows the same effect."""
+    device = Device([strip(.5), strip(.6)], [])
+    free = device.solve(excitation="te0")
+    sizes = [h["size"] for h in free.history]
+    assert free.converged and sizes[-1] == max(sizes) and not free.history[-1].get("window_test_only")
+    tight = device.solve(excitation="te0", max_size=sizes[-1] - 1)
+    assert tight.converged and tight.history[-1]["window_test_only"]
+    assert tight.power() == pytest.approx(free.power(), abs=.005)
+    # Without room for any wider window the result stays unconfirmed.
+    from emepy.device import _Frame
+
+    narrow = len(_Frame.around(device, 1.2).model(5, "te0").modes(strip(.5)).beta)
+    with pytest.warns(RuntimeWarning, match="uncertain"):
+        result = device.solve(excitation="te0", max_size=narrow, margin=1.2, densities=(4.8, 5), tolerance=.05)
+    assert not result.converged and result.history[-1]["error"] == "max_size reached"
