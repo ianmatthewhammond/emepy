@@ -13,8 +13,11 @@ import warnings
 import numpy as np
 
 from .centerline import Curve, from_points, trace
-from .device import Device, Port, Result
+from .device import Device, Port, Result, _Frame, _vector_run
 from .sections import Block, CrossSection
+
+
+COARSE = 5  # harmonics per µm at which slices are chosen
 
 
 @dataclass(frozen=True)
@@ -188,34 +191,76 @@ class Layout:
             options["excitation"] = excitation or ("te0" if self.port_modes == 1 else "all")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            result = self.device(slice_length).solve(method, tolerance=tolerance, **options)
-            result.history[-1]["slice_length"] = slice_length
-            if method == "vector":
-                last = [h for h in result.history if "size" in h][-1]
-                options.update(densities=(last["density"],), margin=last["margin"])
-            else:
-                options.update(spacing=0.7 * options.get("spacing", 0.03), refine=False)
-            base, settled = result.uncertainty, self._stepped()
-            coarse = self.device(slice_length)
-            while not settled and slice_length / 2 >= min_slice * (1 - 1e-9):
-                slice_length /= 2
-                fine = self.device(slice_length)
-                if fine == coarse:
-                    continue
-                finer = fine.solve(method, tolerance=tolerance, **options)
-                change = float(np.max(abs(abs(finer.s) ** 2 - abs(result.s) ** 2)))
-                note = dict(finer.history[-1], slice_length=slice_length, change=change)
-                result = replace(finer, history=result.history + [note], uncertainty=max(base, change))
-                coarse, settled = fine, change <= tolerance
-            if not settled:
-                result.uncertainty = max(result.uncertainty, 2 * tolerance)
-                result.history[-1]["error"] = "Slices did not settle above min_slice"
+            result = None
+            if method == "vector" and not self._stepped() and options.get("densities") is None:
+                result = self._sliced_first(tolerance, slice_length, min_slice, options)
+            if result is None:
+                result = self._sliced_last(method, tolerance, slice_length, min_slice, options)
         if not result.within_tolerance:
             warnings.warn(
                 f"Port powers are uncertain by about {result.uncertainty:.2g}, above the tolerance of "
                 f"{tolerance:.2g}. See Result.history.",
                 RuntimeWarning, stacklevel=2,
             )
+        return result
+
+    def _sliced_first(self, tolerance, slice_length, min_slice, options):
+        """Choose the slices at a coarse resolution, then solve that device. None if they do not settle.
+
+        In twelve comparisons on tapers and S-bends, halving the slices had at
+        most 1.35 times the effect plus 0.0025 at a fine resolution. The error
+        is 4/3 of that before halving and 1/3 after it. The longer slices are
+        used if they are good enough by this estimate.
+        """
+        powers, last, change, history = None, None, None, []
+        try:
+            while change is None or change > tolerance:
+                if slice_length < min_slice * (1 - 1e-9):
+                    return None
+                device = self.device(slice_length)
+                if device != last:
+                    frame = _Frame.around(device, options.get("margin", 0.5))
+                    before = powers
+                    powers = abs(_vector_run(frame, frame.model(COARSE, options["excitation"]), follow=True).s) ** 2
+                    history.append(dict(density=COARSE, slice_length=slice_length))
+                    if before is not None:
+                        change = history[-1]["change"] = float(np.max(abs(powers - before)))
+                last, slice_length = device, slice_length / 2
+        except ValueError:
+            return None  # The leads or ports need a finer basis to guide at all.
+        slice_length *= 2  # the last one tried
+        if 1.8 * change + 0.0035 <= tolerance:
+            change, slice_length = 1.8 * change + 0.0035, 2 * slice_length
+        result = self.device(slice_length).solve(tolerance=tolerance, **options)
+        result.history[-1]["slice_length"] = slice_length
+        result.history = history + result.history
+        result.uncertainty = max(result.uncertainty, change)
+        return result
+
+    def _sliced_last(self, method, tolerance, slice_length, min_slice, options):
+        """Solve, then halve the slices at the same resolution until powers settle."""
+        result = self.device(slice_length).solve(method, tolerance=tolerance, **options)
+        result.history[-1]["slice_length"] = slice_length
+        if method == "vector":
+            last = [h for h in result.history if "size" in h][-1]
+            options = dict(options, densities=(last["density"],), margin=last["margin"])
+        else:
+            options = dict(options, spacing=0.7 * options.get("spacing", 0.03), refine=False)
+        base, settled = result.uncertainty, self._stepped()
+        coarse = self.device(slice_length)
+        while not settled and slice_length / 2 >= min_slice * (1 - 1e-9):
+            slice_length /= 2
+            fine = self.device(slice_length)
+            if fine == coarse:
+                continue
+            finer = fine.solve(method, tolerance=tolerance, **options)
+            change = float(np.max(abs(abs(finer.s) ** 2 - abs(result.s) ** 2)))
+            note = dict(finer.history[-1], slice_length=slice_length, change=change)
+            result = replace(finer, history=result.history + [note], uncertainty=max(base, change))
+            coarse, settled = fine, change <= tolerance
+        if not settled:
+            result.uncertainty = max(result.uncertainty, 2 * tolerance)
+            result.history[-1]["error"] = "Slices did not settle above min_slice"
         return result
 
 

@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 
+from .march import March
 from .sections import CrossSection
 
 
@@ -347,6 +348,12 @@ def _middles(groups, mirrored):
     return tuple(sorted(middle | {-v for v in middle} if mirrored else middle))
 
 
+def _smooth(sections, lengths):
+    """Whether many different straight sections follow each other, as in tapers and S-bends."""
+    inner = [s for s, length in zip(sections[1:-1], lengths) if length]
+    return len({*inner}) > max(3, 0.4 * len(inner)) and not any(s.curvature for s in inner)
+
+
 def _solve_each(models, sections, lengths):
     """Like Vector.solve, with a basis for each section."""
     from .periodic import scatter
@@ -355,6 +362,7 @@ def _solve_each(models, sections, lengths):
     for pair in zip(models, sections):
         if pair not in known:
             known[pair] = pair[0].modes(pair[1])
+            pair[0].__dict__.pop("_geometry", None)  # several full matrices for each model
     layers = [known[pair] for pair in zip(models, sections)]
     if not layers[0].count or not layers[-1].count:
         raise ValueError("Missing guided lead. Refine the basis or expand the domain")
@@ -372,7 +380,9 @@ def _vector_run(frame, model, *, waves=False, follow=False):
     models = frame.follow(model) if follow else [model] * len(sections)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        if all(m is models[0] for m in models):
+        if follow and _smooth(sections, frame.device.lengths):
+            solution = March(models, sections, frame.device.lengths).checked()
+        elif all(m is models[0] for m in models):
             model = models[0]
             solution = model.solve(sections, frame.device.lengths, waves=waves)
         else:
@@ -439,6 +449,7 @@ def _other_beats(new, old):
     """
     from .periodic import scatter
 
+    march = getattr(new, "march", None)
     out = []
     for sign in (1, -1):
         moved = {}
@@ -448,8 +459,10 @@ def _other_beats(new, old):
                 step = (a.beta[:n] - b.beta[:n]).real
                 beta[:n] += step + sign * abs(step) / 4 * (-1.0) ** np.arange(n)
                 moved[id(a)] = replace(a, beta=beta)
-        out.append(scatter([moved[id(a)] for a in new.layers], new.lengths).s)
-    return out
+        out.append([moved[id(a)] for a in new.layers])
+    if march:
+        return march.vary([[a.beta for a in layers] for layers in out])
+    return [scatter(layers, new.lengths).s for layers in out]
 
 
 def _mismatch(new, old):
@@ -516,7 +529,7 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         densities = (5, 6.5, 8, 10) if any(s.curvature for s in device.sections) else (3, 4, 5, 6.5, 8, 10)
     if excitation not in ("all", "te0"):
         raise ValueError('excitation is "all" or "te0"')
-    history = []
+    history, marched = [], []
 
     def run(density, margin):
         frame = _Frame.around(device, margin)
@@ -524,8 +537,11 @@ def _solve_vector(device, tolerance, *, excitation="all", margin=0.5, densities=
         size = len(model._geometry[1])
         if size > max_size:
             return None
+        for solution in marched:
+            solution.march.forget()
         start = perf_counter()
         solved = _vector_run(frame, model, follow=True)
+        marched[:] = [solved.solution] if getattr(solved.solution, "march", None) else []
         history.append(dict(density=density, margin=margin, size=size))
         if device.ports:
             history[-1]["port_overlap_error"] = solved.missing
