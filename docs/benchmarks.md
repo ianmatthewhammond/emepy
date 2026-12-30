@@ -81,6 +81,6 @@ These are defaults, with walls tilted by 10 degrees, solved with `tolerance=0.02
 | `mmi1x2` | 0.481 and 0.481 | 0.012 |
 | `mmi2x2` | 0.203 and 0.336 | 0.011 |
 
-With vertical walls `mmi2x2` gives 0.203 and 0.335, with an uncertainty of 0.009. A stored Lumerical FDTD run on a coarse mesh gives 0.15 and 0.24, with the same ratio and more loss.
+With vertical walls `mmi2x2` gives 0.203 and 0.335, with an uncertainty of 0.009. A stored Lumerical FDTD run on a coarse mesh gives 0.15 and 0.24, with the same ratio and more loss. With 3 µm tapers EMEPy gives 0.20 and 0.33, and Meep gives 0.23 and 0.31 at 20 pixels per µm and 0.21 and 0.32 at 30.
 
 `crossing` and ring couplers are rejected, because EME needs one propagation axis.
